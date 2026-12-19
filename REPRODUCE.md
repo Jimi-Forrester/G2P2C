@@ -16,6 +16,12 @@ Items marked **TODO** do not exist yet.
 
 Patient ids 6 and 22 are assumed to correspond to the paper's Adolescent6 and Adult2. The paper does not state this mapping; it is inferred from the code's index ranges (0-9 adolescent#001-#010, 10-19 child#001-#010, 20-29 adult#001-#010), the authors' notebook and README. It is to be checked against the PPO rewards in the paper's Table 4 (about 210 for Adolescent6, about 252 for Adult2). **TODO:** do that check once the PPO runs finish.
 
+**Reproduction criterion** (fixed on 2026-12-19, before any baseline run was submitted). For each subject, the baseline counts as reproduced if both hold:
+1. Our G2P2C mean total reward per evaluation simulation (pooled over the 3 seeds × 500 validation episodes, as in the paper's Table 4) lies within the paper's mean ± 1 SD: patient 6 (Adolescent6) 231.97 ± 21.85, i.e. [210.12, 253.82]; patient 22 (Adult2) 264.73 ± 18.80, i.e. [245.93, 283.53].
+2. Our G2P2C mean is at least our PPO mean for that subject.
+
+Any difference from the paper is reported and explained. The PPO check of the patient mapping (about 210 and about 252) is separate from this criterion.
+
 ## 1. Prerequisites
 
 - An Imperial CX3 account. Log in to a CX3 login node over SSH.
