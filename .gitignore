@@ -6,3 +6,7 @@ results/
 experiments/nci/
 .env
 experiments/nci/help.txt
+timing.pbs
+SETUP_NOTES.md
+pilot.pbs
+G2P2C_CODE_MAP.md

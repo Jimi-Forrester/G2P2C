@@ -1,0 +1,35 @@
+captured (UTC): 2026-12-19T13:49:39Z
+conda 26.9.4
+Python 3.10.12
+--- ~/miniforge3/conda-meta/history (first 15 lines)
+==> 2026-11-06 03:23:07 <==
+# cmd: constructor /tmp/tmp.D7hFZB2GsZ/Miniforge3/ --platform linux-64 --output-dir /tmp/tmp.D7hFZB2GsZ --conda-exe /tmp/tmp.D7hFZB2GsZ/micromamba/bin/micromamba
++conda-forge::ca-certificates-2026.10.23-hbd8a1cb_0
++conda-forge::libgomp-16.2.0-he0feb66_7
++conda-forge::libzlib-1.3.2-h25fd6f3_3
++conda-forge::nlohmann_json-abi-3.12.0-h0f90c79_2
++conda-forge::pybind11-abi-11-hc364b38_1
++conda-forge::python_abi-3.14-9_cp314
++conda-forge::tzdata-2026e-h5d301ff_0
++conda-forge::_openmp_mutex-4.5-20_gnu
++conda-forge::zstd-1.5.7-hb78ec9c_7
++conda-forge::ld_impl_linux-64-2.46.1-default_hbd61a6d_103
++conda-forge::libgcc-16.2.0-ha9f2e26_7
++conda-forge::bzip2-1.0.8-hda65f42_10
++conda-forge::c-ares-1.34.9-hebe6cf0_0
+--- g2p2c env conda-meta/history (first 15 lines)
+==> 2026-12-17 17:35:48 <==
+# cmd: $HOME/miniforge3/bin/conda create -n g2p2c python=3.10.12
+# conda version: 26.9.4
++conda-forge/linux-64::_openmp_mutex-4.5-20_gnu
++conda-forge/linux-64::bzip2-1.0.8-hda65f42_10
++conda-forge/linux-64::ld_impl_linux-64-2.46.1-default_hbd61a6d_103
++conda-forge/linux-64::libffi-3.7.0-h81df57d_1
++conda-forge/linux-64::libgcc-16.2.0-ha9f2e26_8
++conda-forge/linux-64::libgcc-ng-16.2.0-h69a702a_8
++conda-forge/linux-64::libgomp-16.2.0-he0feb66_8
++conda-forge/linux-64::liblzma-5.8.5-h7cc23a3_0
++conda-forge/linux-64::liblzma-devel-5.8.5-h7cc23a3_0
++conda-forge/linux-64::libnsl-2.0.1-hb9d3cd8_1
++conda-forge/linux-64::libsqlite-3.55.0-h0737f62_100
++conda-forge/linux-64::libuuid-2.42.4-hcfc3c73_1
