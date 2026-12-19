@@ -9,9 +9,12 @@ Items marked **TODO** do not exist yet.
 |---|---|
 | Algorithm code | upstream RL4H/G2P2C commit `37f7b7e161e9c1e7b702c8eebdc5cc7eb4f81d70` (unmodified) |
 | Agents | `ppo`, `g2p2c` |
-| Patient | `--patient_id 0` |
-| Seeds | 1, 2, 3 |
+| Subjects | `--patient_id 6` (adolescent#007) and `--patient_id 22` (adult#003) |
+| Seeds | 1, 2, 3 (the seed is the PBS array index) |
 | Python | 3.10.12 (conda-forge, env name `g2p2c`) |
+| Job script | `hpc/baseline.pbs`, sha256 `d3124bec6a7502d34599dea82050b425587dc080a5944208ec447d142a569824` |
+
+Patient ids 6 and 22 are assumed to correspond to the paper's Adolescent6 and Adult2. The paper does not state this mapping; it is inferred from the code's index ranges (0-9 adolescent#001-#010, 10-19 child#001-#010, 20-29 adult#001-#010), the authors' notebook and README. It is to be checked against the PPO rewards in the paper's Table 4 (about 210 for Adolescent6, about 252 for Adult2). **TODO:** do that check once the PPO runs finish.
 
 ## 1. Prerequisites
 
@@ -23,8 +26,12 @@ Items marked **TODO** do not exist yet.
 
 ```bash
 git clone https://github.com/Jimi-Forrester/G2P2C.git ~/G2P2C
+cd ~/G2P2C
+git checkout tooling-v1
 bash ~/G2P2C/hpc/hpc_setup.sh
 ```
+
+The repo must be at `~/G2P2C`: the scripts hard-code that path.
 
 The script:
 - installs Miniforge to `~/miniforge3` if it is missing;
@@ -46,29 +53,43 @@ Verified on CX3 on 2026-12-19. The script built a second env (`ENV_NAME=g2p2c_ve
 ## 3. Dry run
 
 ```bash
-cd ~/G2P2C
-qsub -v AGENT=ppo,DRYRUN=1 baseline.pbs
+cd ~/G2P2C/hpc
+qsub -v AGENT=ppo,PATIENT=6,DRYRUN=1 baseline.pbs
+qsub -v AGENT=ppo,PATIENT=22,DRYRUN=1 baseline.pbs
 ```
 
-**TODO:** `baseline.pbs` is not in this repository yet. Describe what the dry run does and what a passing dry run looks like.
+`baseline.pbs` creates `~/logs` and `~/runs.csv` itself, and refuses to start if:
+- `~/runs.csv` has a different header from the one below;
+- tracked files in `~/G2P2C` are modified;
+- there are untracked files inside the algorithm folders;
+- the results folder for that run already exists (the code would delete it);
+- `agents/ utils/ environments/ experiments/ requirements.txt` differ from upstream commit `37f7b7e161e9c1e7b702c8eebdc5cc7eb4f81d70`. A fork checkout is accepted only if it changes nothing there.
 
 ## 4. Launch the baselines
 
 ```bash
-cd ~/G2P2C
-qsub -v AGENT=ppo baseline.pbs
-qsub -v AGENT=g2p2c baseline.pbs
+cd ~/G2P2C/hpc
+qsub -v AGENT=ppo,PATIENT=6 baseline.pbs
+qsub -v AGENT=ppo,PATIENT=22 baseline.pbs
+qsub -v AGENT=g2p2c,PATIENT=6 baseline.pbs
+qsub -v AGENT=g2p2c,PATIENT=22 baseline.pbs
 ```
+
+Each submission is an array job with 3 sub-jobs (seeds 1, 2, 3): 12 sub-jobs in total. Each sub-job uses 1 core and 6 GB, with a walltime of 23 h; expected run time is about 11 h.
 
 ## 5. Where outputs go
 
-- Each run writes to `$MAIN_PATH/results/<folder_id>/`: `checkpoints/`, `training/`, `testing/`, `code/` (`experiments/run_RL_agent.py:20-34`).
-- **Caution:** starting a run with an existing `folder_id` deletes that folder first (`run_RL_agent.py:24-25`).
-- **TODO:** the `folder_id` naming used by `baseline.pbs`, and where job logs are written.
+- Results: `~/G2P2C/results/base_<agent>_p<id>_s<seed>/`, containing `checkpoints/`, `training/`, `testing/`, `code/` (`experiments/run_RL_agent.py:20-34`).
+- Log: `~/logs/base_<agent>_p<id>_s<seed>_<jobnumber>.log`.
+- **Caution:** starting a run with an existing `folder_id` deletes that folder first (`run_RL_agent.py:24-25`). `baseline.pbs` refuses to start in that case.
 
 ## 6. Run table `~/runs.csv`
 
-**TODO:** list the columns written by `baseline.pbs`.
+Columns:
+
+```
+agent,patient_id,seed,folder_id,job_id,head_commit,pinned_commit,node,time,event,exit_code
+```
 
 ## 7. Deviations from `requirements.txt`
 
@@ -78,8 +99,20 @@ qsub -v AGENT=g2p2c baseline.pbs
 | no setuptools pin | `setuptools<81`, installed before and after the other packages | `gym==0.9.4` needs `pkg_resources`, which setuptools 81+ no longer provides |
 | `simglucose==0.2.2` (from PyPI) | Installed from PyPI by the requirements step, then replaced by the bundled `environments/simglucose` in editable mode (`pip install -e`) | README setup step |
 
-## 8. Not done yet
+## 8. Status
 
+Tested:
+- Environment equivalence: verified on CX3 on 2026-12-19, file by file (section 2).
+
+Not tested:
+- The Miniforge install branch of `hpc_setup.sh` on a fresh prefix.
+- A second consecutive run of `hpc_setup.sh` on an existing install.
+
+TODO:
+- **TODO:** `baseline.pbs` dry run
+- **TODO:** `baseline.pbs` real runs
+- **TODO:** check the patient mapping against the paper's Table 4 PPO rewards (section "Fixed facts")
+- **TODO:** git tag `tooling-v1`
 - **TODO:** analysis scripts
 - **TODO:** results
 - **TODO:** paper figures
