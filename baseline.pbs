@@ -1,0 +1,110 @@
+#!/bin/bash
+#PBS -N g2p2c_base
+#PBS -l select=1:ncpus=1:mem=6gb
+#PBS -l walltime=23:00:00
+#PBS -J 1-3
+#PBS -r n
+#PBS -j oe
+#
+# Baseline runs of the UNMODIFIED G2P2C / PPO code. One array job = 3 seeds.
+#   qsub -v AGENT=ppo,PATIENT=<id> baseline.pbs
+#   qsub -v AGENT=g2p2c,PATIENT=<id> baseline.pbs
+# PATIENT is the code's --patient_id: 0-9 = adolescent#001-#010, 10-19 = child#001-#010, 20-29 = adult#001-#010.
+# Dry run (checks everything, trains nothing; finishes in seconds):
+#   qsub -v AGENT=ppo,PATIENT=<id>,DRYRUN=1 baseline.pbs
+#
+# The repo must be cloned at ~/G2P2C. It may be upstream at the pinned commit, or a fork whose HEAD is later,
+# as long as the algorithm folders are identical to the pinned upstream commit (checked below).
+# The seed is the array index ($PBS_ARRAY_INDEX), so seeds are 1, 2, 3 and nobody types them by hand.
+set -e
+
+if [ -z "$AGENT" ]; then echo "ERROR: AGENT not set. Use: qsub -v AGENT=ppo,PATIENT=6 baseline.pbs"; exit 1; fi
+case "$AGENT" in
+  ppo|g2p2c) ;;
+  *) echo "ERROR: AGENT must be ppo or g2p2c (got '$AGENT')"; exit 1 ;;
+esac
+
+if [ -z "$PATIENT" ]; then echo "ERROR: PATIENT not set. Use: qsub -v AGENT=ppo,PATIENT=<id> baseline.pbs"; exit 1; fi
+case "$PATIENT" in
+  ''|*[!0-9]*) echo "ERROR: PATIENT must be an integer from 0 to 29 (got '$PATIENT')"; exit 1 ;;
+esac
+if [ "$PATIENT" -gt 29 ]; then echo "ERROR: PATIENT must be 0 to 29 (got '$PATIENT')"; exit 1; fi
+
+SEED="$PBS_ARRAY_INDEX"
+JOBNUM=$(echo "$PBS_JOBID" | sed 's/[^0-9].*//')
+FOLDER="base_${AGENT}_p${PATIENT}_s${SEED}"
+REPO="$HOME/G2P2C"
+PINNED="37f7b7e161e9c1e7b702c8eebdc5cc7eb4f81d70"
+ALGO_PATHS="agents utils environments experiments requirements.txt"
+RUNS="$HOME/runs.csv"
+RUNS_HEADER="agent,patient_id,seed,folder_id,job_id,head_commit,pinned_commit,node,time,event,exit_code"
+
+mkdir -p "$HOME/logs"
+# Create the run table with its header if it does not exist (noclobber makes this safe when 3 seeds start together).
+( set -o noclobber; echo "$RUNS_HEADER" > "$RUNS" ) 2>/dev/null || true
+
+exec > "$HOME/logs/${FOLDER}_${JOBNUM}.log" 2>&1
+
+echo "Job started: $(date)"
+echo "Job id: $PBS_JOBID   Agent: $AGENT   Patient id: $PATIENT   Seed: $SEED   Folder id: $FOLDER"
+echo "Node: $(hostname)"
+lscpu | grep -E "Model name|^CPU\(s\)"
+
+# --- safety checks: refuse to run unless the algorithm code is exactly the pinned upstream commit ---
+if [ "$(head -n 1 "$RUNS")" != "$RUNS_HEADER" ]; then
+  echo "ERROR: $RUNS has a different header from this script's. Move it aside (mv ~/runs.csv ~/runs_old.csv) and resubmit."; exit 1
+fi
+cd "$REPO"
+COMMIT=$(git rev-parse HEAD)
+echo "HEAD commit: $COMMIT ($(git describe --tags --always 2>/dev/null))"
+echo "Pinned upstream commit: $PINNED"
+if ! git cat-file -e "${PINNED}^{commit}" 2>/dev/null; then
+  echo "ERROR: pinned commit $PINNED is not in this clone's history. Not running."; exit 1
+fi
+if ! git diff --quiet HEAD; then
+  echo "ERROR: tracked files in $REPO have been modified. Not running."; git status --short; exit 1
+fi
+if ! git diff --quiet "$PINNED" HEAD -- $ALGO_PATHS; then
+  echo "ERROR: HEAD differs from the pinned commit in the algorithm code ($ALGO_PATHS). Not running."
+  git diff --stat "$PINNED" HEAD -- $ALGO_PATHS; exit 1
+fi
+if [ -n "$(git status --porcelain --untracked-files=all -- $ALGO_PATHS)" ]; then
+  echo "ERROR: untracked files inside the algorithm folders. Not running."
+  git status --short --untracked-files=all -- $ALGO_PATHS; exit 1
+fi
+echo "Check passed: $ALGO_PATHS are identical to $PINNED, working tree clean."
+if [ -d "$REPO/results/$FOLDER" ]; then
+  echo "ERROR: results/$FOLDER already exists (the code would DELETE it). Not running."; exit 1
+fi
+
+eval "$(~/miniforge3/bin/conda shell.bash hook)"
+conda activate g2p2c
+python -c "import sys, torch, numpy; print('python', sys.version.split()[0], '| torch', torch.__version__, '| numpy', numpy.__version__)"
+
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+cd "$REPO/experiments"
+
+CMD="python run_RL_agent.py --agent $AGENT --folder_id $FOLDER --patient_id $PATIENT --return_type average --action_type exponential --device cpu --seed $SEED --debug 0"
+echo "Command: $CMD"
+
+if [ -n "$DRYRUN" ]; then
+  echo "DRYRUN set: all checks passed, not training."; echo "Job finished: $(date)"; exit 0
+fi
+
+# run table columns: see RUNS_HEADER above
+echo "$AGENT,$PATIENT,$SEED,$FOLDER,$JOBNUM,$COMMIT,$PINNED,$(hostname),$(date -Is),start," >> "$RUNS"
+
+set +e
+$CMD
+RC=$?
+set -e
+
+echo "$AGENT,$PATIENT,$SEED,$FOLDER,$JOBNUM,$COMMIT,$PINNED,$(hostname),$(date -Is),end,$RC" >> "$RUNS"
+echo "python exit code: $RC"
+echo "---- experiment_summary.csv ----"
+cat "$REPO/results/$FOLDER/experiment_summary.csv" || echo "(no summary file found)"
+echo "---- planning_model_log.csv lines (1 = header only = planning never ran) ----"
+wc -l "$REPO/results/$FOLDER/planning_model_log.csv" || true
+echo "Job finished: $(date)"
+exit $RC
