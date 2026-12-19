@@ -103,16 +103,15 @@ agent,patient_id,seed,folder_id,job_id,head_commit,pinned_commit,node,time,event
 
 Tested:
 - Environment equivalence: verified on CX3 on 2026-12-19, file by file (section 2).
+- `baseline.pbs` dry run: passed on CX3 on 2026-12-19 at tag `tooling-v2` (commit `279feb0`), `AGENT=ppo`, `PATIENT=6` and `PATIENT=22` (job arrays 258430 and 258431). All 6 sub-jobs: check passed against `37f7b7e`, Python 3.10.12, torch 2.2.0+cpu, numpy 1.26.3, ended with `DRYRUN set: all checks passed, not training.`
 
 Not tested:
 - The Miniforge install branch of `hpc_setup.sh` on a fresh prefix.
 - A second consecutive run of `hpc_setup.sh` on an existing install.
 
 TODO:
-- **TODO:** `baseline.pbs` dry run
 - **TODO:** `baseline.pbs` real runs
 - **TODO:** check the patient mapping against the paper's Table 4 PPO rewards (section "Fixed facts")
-- **TODO:** git tag `tooling-v2`
 - **TODO:** analysis scripts
 - **TODO:** results
 - **TODO:** paper figures
