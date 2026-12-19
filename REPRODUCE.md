@@ -12,7 +12,7 @@ Items marked **TODO** do not exist yet.
 | Subjects | `--patient_id 6` (adolescent#007) and `--patient_id 22` (adult#003) |
 | Seeds | 1, 2, 3 (the seed is the PBS array index) |
 | Python | 3.10.12 (conda-forge, env name `g2p2c`) |
-| Job script | `hpc/baseline.pbs`, sha256 `d3124bec6a7502d34599dea82050b425587dc080a5944208ec447d142a569824` |
+| Job script | `hpc/baseline.pbs`, sha256 `0abcc5f2e17498d8fb12a74183f9fc350e267001122f0a543474e0c060fa0c1c` |
 
 Patient ids 6 and 22 are assumed to correspond to the paper's Adolescent6 and Adult2. The paper does not state this mapping; it is inferred from the code's index ranges (0-9 adolescent#001-#010, 10-19 child#001-#010, 20-29 adult#001-#010), the authors' notebook and README. It is to be checked against the PPO rewards in the paper's Table 4 (about 210 for Adolescent6, about 252 for Adult2). **TODO:** do that check once the PPO runs finish.
 
@@ -27,7 +27,7 @@ Patient ids 6 and 22 are assumed to correspond to the paper's Adolescent6 and Ad
 ```bash
 git clone https://github.com/Jimi-Forrester/G2P2C.git ~/G2P2C
 cd ~/G2P2C
-git checkout tooling-v1
+git checkout tooling-v2
 bash ~/G2P2C/hpc/hpc_setup.sh
 ```
 
@@ -112,7 +112,7 @@ TODO:
 - **TODO:** `baseline.pbs` dry run
 - **TODO:** `baseline.pbs` real runs
 - **TODO:** check the patient mapping against the paper's Table 4 PPO rewards (section "Fixed facts")
-- **TODO:** git tag `tooling-v1`
+- **TODO:** git tag `tooling-v2`
 - **TODO:** analysis scripts
 - **TODO:** results
 - **TODO:** paper figures
