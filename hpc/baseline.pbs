@@ -16,6 +16,7 @@
 #   SUFFIX=_rerun    append to the folder id (lowercase letters, digits, '_'), for a deliberate repeat run.
 #   e.g. qsub -v AGENT=g2p2c,PATIENT=6,ONLY_SEEDS=1,SUFFIX=_rerun baseline.pbs
 # Walltime 48 h: full G2P2C runs took 18 h or more on CX3 (23 h was too short for some).
+# The job log is appended to, so if PBS restarts a sub-job each execution's lines are kept (see the exec line).
 #
 # The repo must be cloned at ~/G2P2C. It may be upstream at the pinned commit, or a fork whose HEAD is later,
 # as long as the algorithm folders are identical to the pinned upstream commit (checked below).
@@ -64,8 +65,11 @@ mkdir -p "$HOME/logs"
 # Create the run table with its header if it does not exist (noclobber makes this safe when 3 seeds start together).
 ( set -o noclobber; echo "$RUNS_HEADER" > "$RUNS" ) 2>/dev/null || true
 
-exec > "$HOME/logs/${FOLDER}_${JOBNUM}.log" 2>&1
+# Append (>>), never truncate: PBS can start a sub-job a second time while the first execution is still
+# running (seen on CX3, 258508[2]); with '>' the second execution overwrote the start of the first's log.
+exec >> "$HOME/logs/${FOLDER}_${JOBNUM}.log" 2>&1
 
+echo "===== execution of $PBS_JOBID on $(hostname) ====="
 echo "Job started: $(date)"
 echo "Job id: $PBS_JOBID   Agent: $AGENT   Patient id: $PATIENT   Seed: $SEED   Folder id: $FOLDER"
 echo "Node: $(hostname)"
