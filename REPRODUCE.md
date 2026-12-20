@@ -12,7 +12,7 @@ Items marked **TODO** do not exist yet.
 | Subjects | `--patient_id 6` (adolescent#007) and `--patient_id 22` (adult#003) |
 | Seeds | 1, 2, 3 (the seed is the PBS array index) |
 | Python | 3.10.12 (conda-forge, env name `g2p2c`) |
-| Job script | `hpc/baseline.pbs`, sha256 `0abcc5f2e17498d8fb12a74183f9fc350e267001122f0a543474e0c060fa0c1c` |
+| Job script | `hpc/baseline.pbs` at tag `tooling-v3`, sha256 `8f2a5da7a53cbda8e26fa65810f131960d298c2d67493693c0db6cc7bbc10361` |
 
 Patient ids 6 and 22 are assumed to correspond to the paper's Adolescent6 and Adult2. The paper does not state this mapping; it is inferred from the code's index ranges (0-9 adolescent#001-#010, 10-19 child#001-#010, 20-29 adult#001-#010), the authors' notebook and README. It is to be checked against the PPO rewards in the paper's Table 4 (about 210 for Adolescent6, about 252 for Adult2). **TODO:** do that check once the PPO runs finish.
 
@@ -33,7 +33,7 @@ Any difference from the paper is reported and explained. The PPO check of the pa
 ```bash
 git clone https://github.com/Jimi-Forrester/G2P2C.git ~/G2P2C
 cd ~/G2P2C
-git checkout tooling-v2
+git checkout tooling-v3
 bash ~/G2P2C/hpc/hpc_setup.sh
 ```
 
@@ -81,12 +81,19 @@ qsub -v AGENT=g2p2c,PATIENT=6 baseline.pbs
 qsub -v AGENT=g2p2c,PATIENT=22 baseline.pbs
 ```
 
-Each submission is an array job with 3 sub-jobs (seeds 1, 2, 3): 12 sub-jobs in total. Each sub-job uses 1 core and 6 GB, with a walltime of 23 h; expected run time is about 11 h.
+Each submission is an array job with 3 sub-jobs (seeds 1, 2, 3): 12 sub-jobs in total. Each sub-job uses 1 core and 6 GB, with a walltime of 48 h. Observed run times on CX3: PPO 10.8 to 12.5 h; G2P2C 18 h or more, with some runs projected at about 25 h. The original 23 h walltime was too short for G2P2C (section 8).
+
+To rerun only some seeds, or to repeat a run into a new folder, two optional settings are available (off by default):
+
+```bash
+qsub -v AGENT=g2p2c,PATIENT=22,ONLY_SEEDS=2,3 baseline.pbs            # seeds 2 and 3 only; sub-job 1 exits at once
+qsub -v AGENT=g2p2c,PATIENT=6,ONLY_SEEDS=1,SUFFIX=_rerun baseline.pbs  # writes base_g2p2c_p6_s1_rerun
+```
 
 ## 5. Where outputs go
 
-- Results: `~/G2P2C/results/base_<agent>_p<id>_s<seed>/`, containing `checkpoints/`, `training/`, `testing/`, `code/` (`experiments/run_RL_agent.py:20-34`).
-- Log: `~/logs/base_<agent>_p<id>_s<seed>_<jobnumber>.log`.
+- Results: `~/G2P2C/results/base_<agent>_p<id>_s<seed><suffix>/` (suffix empty unless `SUFFIX` is set), containing `checkpoints/`, `training/`, `testing/`, `code/` (`experiments/run_RL_agent.py:20-34`).
+- Log: `~/logs/base_<agent>_p<id>_s<seed><suffix>_<jobnumber>.log`. For G2P2C its last lines report planning from `planning_model_log.csv`, which has one row per rollout and stays all zeros until planning first trains.
 - **Caution:** starting a run with an existing `folder_id` deletes that folder first (`run_RL_agent.py:24-25`). `baseline.pbs` refuses to start in that case.
 
 ## 6. Run table `~/runs.csv`
@@ -111,12 +118,16 @@ Tested:
 - Environment equivalence: verified on CX3 on 2026-12-19, file by file (section 2).
 - `baseline.pbs` dry run: passed on CX3 on 2026-12-19 at tag `tooling-v2` (commit `279feb0`), `AGENT=ppo`, `PATIENT=6` and `PATIENT=22` (job arrays 258430 and 258431). All 6 sub-jobs: check passed against `37f7b7e`, Python 3.10.12, torch 2.2.0+cpu, numpy 1.26.3, ended with `DRYRUN set: all checks passed, not training.`
 
+Script versions used for our runs (the `head_commit` column of `~/runs.csv` records which one each run used):
+- `tooling-v2` (commit `279feb0`, `baseline.pbs` sha256 `0abcc5f2e17498d8fb12a74183f9fc350e267001122f0a543474e0c060fa0c1c`): all 12 baseline runs submitted on 2026-12-19, walltime 23 h.
+- `tooling-v3`: walltime 48 h, plus the optional `ONLY_SEEDS` and `SUFFIX` settings and the planning summary at the end of the log. Nothing that changes what a run computes: same algorithm code, same training command. Used to rerun, from scratch and with the same seed, any run killed by the 23 h limit (**TODO:** list them), and for one repeat run (`base_g2p2c_p6_s1_rerun`) to check whether a seeded run is bit-reproducible.
+
 Not tested:
 - The Miniforge install branch of `hpc_setup.sh` on a fresh prefix.
 - A second consecutive run of `hpc_setup.sh` on an existing install.
 
 TODO:
-- **TODO:** `baseline.pbs` real runs
+- **TODO:** `baseline.pbs` at `tooling-v3`: dry run, reruns and the repeat run
 - **TODO:** check the patient mapping against the paper's Table 4 PPO rewards (section "Fixed facts")
 - **TODO:** analysis scripts
 - **TODO:** results

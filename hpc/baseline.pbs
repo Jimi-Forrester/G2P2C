@@ -1,7 +1,7 @@
 #!/bin/bash
 #PBS -N g2p2c_base
 #PBS -l select=1:ncpus=1:mem=6gb
-#PBS -l walltime=23:00:00
+#PBS -l walltime=48:00:00
 #PBS -J 1-3
 #PBS -j oe
 #
@@ -11,6 +11,11 @@
 # PATIENT is the code's --patient_id: 0-9 = adolescent#001-#010, 10-19 = child#001-#010, 20-29 = adult#001-#010.
 # Dry run (checks everything, trains nothing; finishes in seconds):
 #   qsub -v AGENT=ppo,PATIENT=<id>,DRYRUN=1 baseline.pbs
+# Optional, off by default:
+#   ONLY_SEEDS=2,3   run only these seeds; the other sub-jobs of the array exit at once and do nothing.
+#   SUFFIX=_rerun    append to the folder id (lowercase letters, digits, '_'), for a deliberate repeat run.
+#   e.g. qsub -v AGENT=g2p2c,PATIENT=6,ONLY_SEEDS=1,SUFFIX=_rerun baseline.pbs
+# Walltime 48 h: full G2P2C runs took 18 h or more on CX3 (23 h was too short for some).
 #
 # The repo must be cloned at ~/G2P2C. It may be upstream at the pinned commit, or a fork whose HEAD is later,
 # as long as the algorithm folders are identical to the pinned upstream commit (checked below).
@@ -30,8 +35,25 @@ esac
 if [ "$PATIENT" -gt 29 ]; then echo "ERROR: PATIENT must be 0 to 29 (got '$PATIENT')"; exit 1; fi
 
 SEED="$PBS_ARRAY_INDEX"
+if [ -z "$SEED" ]; then echo "ERROR: PBS_ARRAY_INDEX not set (submit as an array job)"; exit 1; fi
+if [ -n "$ONLY_SEEDS" ]; then
+  case "$ONLY_SEEDS" in
+    *[!0-9,]*) echo "ERROR: ONLY_SEEDS must be seed numbers separated by commas (got '$ONLY_SEEDS')"; exit 1 ;;
+  esac
+  case ",$ONLY_SEEDS," in
+    *",$SEED,"*) ;;
+    *) echo "Seed $SEED not in ONLY_SEEDS=$ONLY_SEEDS: nothing to do."; exit 0 ;;
+  esac
+fi
+case "$SUFFIX" in
+  ''|_*) ;;
+  *) echo "ERROR: SUFFIX must start with '_' (got '$SUFFIX')"; exit 1 ;;
+esac
+case "$SUFFIX" in
+  *[!a-z0-9_]*) echo "ERROR: SUFFIX may contain only lowercase letters, digits and '_' (got '$SUFFIX')"; exit 1 ;;
+esac
 JOBNUM=$(echo "$PBS_JOBID" | sed 's/[^0-9].*//')
-FOLDER="base_${AGENT}_p${PATIENT}_s${SEED}"
+FOLDER="base_${AGENT}_p${PATIENT}_s${SEED}${SUFFIX}"
 REPO="$HOME/G2P2C"
 PINNED="37f7b7e161e9c1e7b702c8eebdc5cc7eb4f81d70"
 ALGO_PATHS="agents utils environments experiments requirements.txt"
@@ -103,7 +125,12 @@ echo "$AGENT,$PATIENT,$SEED,$FOLDER,$JOBNUM,$COMMIT,$PINNED,$(hostname),$(date -
 echo "python exit code: $RC"
 echo "---- experiment_summary.csv ----"
 cat "$REPO/results/$FOLDER/experiment_summary.csv" || echo "(no summary file found)"
-echo "---- planning_model_log.csv lines (1 = header only = planning never ran) ----"
-wc -l "$REPO/results/$FOLDER/planning_model_log.csv" || true
+if [ "$AGENT" = "g2p2c" ]; then
+  # One row per rollout, all zeros until planning first trains; so count non-zero rows (row 2 = rollout 0).
+  echo "---- planning (from planning_model_log.csv) ----"
+  awk -F, 'NR>1 { n++; if ($1!=0 || $2!=0) { if (!f) f=NR-1; a++ } }
+           END { print "rows:", n+0, "| non-zero rows:", a+0, "| first non-zero at rollout:", (f ? f-1 : "none") }' \
+      "$REPO/results/$FOLDER/planning_model_log.csv" || true
+fi
 echo "Job finished: $(date)"
 exit $RC
