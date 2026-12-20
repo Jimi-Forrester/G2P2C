@@ -77,7 +77,7 @@ class GlucoseModel(nn.Module):
         # cgm = cgm_mu
         # probabilistic
         cgm_sigma = F.softplus(self.cgm_sigma(fc_output) + 1e-5)
-        z = self.normal.sample()
+        z = self.normal.sample(cgm_mu.shape) ## Changed from z = self.normal.sample()
         cgm = cgm_mu + cgm_sigma * z
         cgm = torch.clamp(cgm, -1, 1)
         return cgm_mu, cgm_sigma, cgm
@@ -110,7 +110,7 @@ class ActionModule(nn.Module):
         fc_output = F.relu(self.fc_layer3(fc_output2))
         mu = F.tanh(self.mu(fc_output))
         sigma = F.sigmoid(self.sigma(fc_output) + 1e-5)
-        z = self.normalDistribution(0, 1).sample()
+        z = self.normalDistribution(0, 1).sample(mu.shape) ## Changed from z = self.normalDistribution(0, 1).sample()
         action = mu + sigma * z
         action = torch.clamp(action, -1, 1)
         try:
@@ -215,7 +215,7 @@ class ActorNetwork(nn.Module):
             bg = core.inverse_linear_scaling(y=cgm_pred.detach().cpu().numpy(), x_min=self.args.glucose_min, x_max=self.args.glucose_max)
             reward = np.array([[composite_reward(self.args, state=xi, reward=None)] for xi in bg])
             reward = reward / (math.sqrt(rew_norm_var + 1e-8))
-            reward = np.clip(reward, 10, 10)
+            reward = np.clip(reward, -10, 10) ## Changed from -- reward = np.clip(reward, 10, 10)
             discount = (self.args.gamma ** i)
             cum_reward += (reward * discount)
 
