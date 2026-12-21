@@ -1,0 +1,187 @@
+#!/bin/bash
+#PBS -N g2p2c_exp
+#PBS -l select=1:ncpus=1:mem=6gb
+#PBS -l walltime=48:00:00
+#PBS -J 1-3
+#PBS -j oe
+#
+# Experiment runs of G2P2C with the planning fixes (D8, D10) and the planning flags. One array job = 3 seeds.
+#   qsub -v CONDITION=<condition>,PATIENT=<id> experiment.pbs
+# CONDITION picks the planning setting; everything else is identical across conditions:
+#   fixed     planning on,  model prediction sampled   (--use_planning yes --planning_model sample)
+#   ablated   planning off                              (--use_planning no  --planning_model sample)
+#   meanpred  planning on,  model prediction = mean     (--use_planning yes --planning_model mean)
+# PATIENT is the code's --patient_id: 0-9 = adolescent#001-#010, 10-19 = child#001-#010, 20-29 = adult#001-#010.
+# Dry run (checks everything, trains nothing; finishes in seconds):
+#   qsub -v CONDITION=fixed,PATIENT=6,DRYRUN=1 experiment.pbs
+# Optional, off by default:
+#   ONLY_SEEDS=2+3   run only these seeds, separated by '+' (qsub -v splits values at commas, so '2,3' is refused).
+#                    The other sub-jobs of the array exit at once and do nothing.
+#   SUFFIX=_rerun    append to the folder id (lowercase letters, digits, '_'), for a deliberate repeat run.
+#
+# The repo must be a SEPARATE clone at ~/G2P2C_exp, checked out at a tag that contains this script.
+# ~/G2P2C (the baseline clone, unmodified algorithm code) is never used or touched by this script.
+# Do not run hpc_setup.sh in ~/G2P2C_exp: it would re-point the shared conda env's simglucose install.
+# This script instead sets MAIN_PATH and PYTHONPATH so that the code, simglucose and results/ all come from
+# ~/G2P2C_exp, and checks that they do before training.
+# The seed is the array index ($PBS_ARRAY_INDEX), so seeds are 1, 2, 3 and nobody types them by hand.
+set -e
+
+AGENT="g2p2c"
+case "$CONDITION" in
+  fixed)    USE_PLANNING="yes"; PLANNING_MODEL="sample" ;;
+  ablated)  USE_PLANNING="no";  PLANNING_MODEL="sample" ;;
+  meanpred) USE_PLANNING="yes"; PLANNING_MODEL="mean" ;;
+  '') echo "ERROR: CONDITION not set. Use: qsub -v CONDITION=fixed,PATIENT=6 experiment.pbs"; exit 1 ;;
+  *)  echo "ERROR: CONDITION must be fixed, ablated or meanpred (got '$CONDITION')"; exit 1 ;;
+esac
+
+if [ -z "$PATIENT" ]; then echo "ERROR: PATIENT not set. Use: qsub -v CONDITION=fixed,PATIENT=<id> experiment.pbs"; exit 1; fi
+case "$PATIENT" in
+  ''|*[!0-9]*) echo "ERROR: PATIENT must be an integer from 0 to 29 (got '$PATIENT')"; exit 1 ;;
+esac
+if [ "$PATIENT" -gt 29 ]; then echo "ERROR: PATIENT must be 0 to 29 (got '$PATIENT')"; exit 1; fi
+
+SEED="$PBS_ARRAY_INDEX"
+if [ -z "$SEED" ]; then echo "ERROR: PBS_ARRAY_INDEX not set (submit as an array job)"; exit 1; fi
+if [ -n "$ONLY_SEEDS" ]; then
+  case "$ONLY_SEEDS" in
+    *[!0-9+]*) echo "ERROR: ONLY_SEEDS must be seed numbers separated by '+', e.g. 2+3 (got '$ONLY_SEEDS')"; exit 1 ;;
+  esac
+  case "+$ONLY_SEEDS+" in
+    *"+$SEED+"*) ;;
+    *) echo "Seed $SEED not in ONLY_SEEDS=$ONLY_SEEDS: nothing to do."; exit 0 ;;
+  esac
+fi
+case "$SUFFIX" in
+  ''|_*) ;;
+  *) echo "ERROR: SUFFIX must start with '_' (got '$SUFFIX')"; exit 1 ;;
+esac
+case "$SUFFIX" in
+  *[!a-z0-9_]*) echo "ERROR: SUFFIX may contain only lowercase letters, digits and '_' (got '$SUFFIX')"; exit 1 ;;
+esac
+JOBNUM=$(echo "$PBS_JOBID" | sed 's/[^0-9].*//')
+FOLDER="${CONDITION}_${AGENT}_p${PATIENT}_s${SEED}${SUFFIX}"
+REPO="$HOME/G2P2C_exp"
+# Algorithm code these runs use: upstream 37f7b7e plus the D8/D10 fixes and the --use_planning/--planning_model flags.
+PINNED="94339defc3ecae9ecf69ce82b01f13f641a1f973"
+UPSTREAM="37f7b7e161e9c1e7b702c8eebdc5cc7eb4f81d70"
+ALGO_PATHS="agents utils environments experiments requirements.txt"
+RUNS="$HOME/runs_experiments.csv"
+RUNS_HEADER="condition,agent,patient_id,seed,folder_id,job_id,head_commit,pinned_commit,use_planning,planning_model,node,time,event,exit_code"
+
+mkdir -p "$HOME/logs"
+# Create the run table with its header if it does not exist (noclobber makes this safe when 3 seeds start together).
+( set -o noclobber; echo "$RUNS_HEADER" > "$RUNS" ) 2>/dev/null || true
+
+# Append (>>), never truncate: PBS can start a sub-job a second time while the first execution is still running.
+exec >> "$HOME/logs/${FOLDER}_${JOBNUM}.log" 2>&1
+
+echo "===== execution of $PBS_JOBID on $(hostname) ====="
+echo "Job started: $(date)"
+echo "Job id: $PBS_JOBID   Condition: $CONDITION   Agent: $AGENT   Patient id: $PATIENT   Seed: $SEED   Folder id: $FOLDER"
+echo "Planning: --use_planning $USE_PLANNING --planning_model $PLANNING_MODEL"
+echo "Node: $(hostname)"
+lscpu | grep -E "Model name|^CPU\(s\)" || true
+
+# --- safety checks: refuse to run unless the algorithm code is exactly the pinned experiment commit ---
+if [ "$(head -n 1 "$RUNS")" != "$RUNS_HEADER" ]; then
+  echo "ERROR: $RUNS has a different header from this script's. Move it aside and resubmit."; exit 1
+fi
+if [ ! -d "$REPO/.git" ]; then
+  echo "ERROR: $REPO is not a git clone. See REPRODUCE.md (experiment runs). Not running."; exit 1
+fi
+cd "$REPO"
+COMMIT=$(git rev-parse HEAD)
+echo "HEAD commit: $COMMIT ($(git describe --tags --always 2>/dev/null))"
+echo "Pinned experiment commit: $PINNED"
+if ! git cat-file -e "${PINNED}^{commit}" 2>/dev/null; then
+  echo "ERROR: pinned commit $PINNED is not in this clone's history. Not running."; exit 1
+fi
+if ! git diff --quiet HEAD; then
+  echo "ERROR: tracked files in $REPO have been modified. Not running."; git status --short; exit 1
+fi
+if ! git diff --quiet "$PINNED" HEAD -- $ALGO_PATHS; then
+  echo "ERROR: HEAD differs from the pinned commit in the algorithm code ($ALGO_PATHS). Not running."
+  git diff --stat "$PINNED" HEAD -- $ALGO_PATHS; exit 1
+fi
+if [ -n "$(git status --porcelain --untracked-files=all -- $ALGO_PATHS)" ]; then
+  echo "ERROR: untracked files inside the algorithm folders. Not running."
+  git status --short --untracked-files=all -- $ALGO_PATHS; exit 1
+fi
+echo "Check passed: $ALGO_PATHS are identical to $PINNED, working tree clean."
+echo "Algorithm changes relative to upstream $UPSTREAM:"
+git diff --stat "$UPSTREAM" "$PINNED" -- $ALGO_PATHS
+if [ -d "$REPO/results/$FOLDER" ]; then
+  echo "ERROR: results/$FOLDER already exists (the code would DELETE it). Not running."; exit 1
+fi
+
+eval "$(~/miniforge3/bin/conda shell.bash hook)"
+conda activate g2p2c
+python -c "import sys, torch, numpy; print('python', sys.version.split()[0], '| torch', torch.__version__, '| numpy', numpy.__version__)"
+
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+# Code and results come from this clone (the code reads MAIN_PATH from the environment before any .env file),
+# and simglucose from this clone's environments/ rather than from the editable install in ~/G2P2C.
+export MAIN_PATH="$REPO"
+export PYTHONPATH="$REPO/environments/simglucose${PYTHONPATH:+:$PYTHONPATH}"
+cd "$REPO/experiments"
+
+ARGS="--agent $AGENT --folder_id $FOLDER --patient_id $PATIENT --return_type average --action_type exponential --device cpu --seed $SEED --debug 0 --use_planning $USE_PLANNING --planning_model $PLANNING_MODEL"
+CMD="python run_RL_agent.py $ARGS"
+echo "Command: $CMD"
+
+# --- check that this command really runs this clone's code with this condition's settings ---
+python - $ARGS <<'PY'
+import os, sys
+repo = os.path.realpath(os.environ["MAIN_PATH"])
+sys.path.insert(1, repo)
+from decouple import config
+import simglucose
+from utils.options import Options
+from agents.g2p2c.parameters import set_args
+args = set_args(Options().parse())       # parses the same arguments the run gets (sys.argv[1:])
+want_plan, want_model = sys.argv[sys.argv.index("--use_planning") + 1], sys.argv[sys.argv.index("--planning_model") + 1]
+checks = [
+    ("MAIN_PATH seen by the code", os.path.realpath(config("MAIN_PATH")), repo),
+    ("simglucose loaded from", os.path.dirname(os.path.dirname(os.path.realpath(simglucose.__file__))),
+     os.path.join(repo, "environments", "simglucose")),
+    ("use_planning after set_args", args.use_planning, want_plan),
+    ("planning_model after set_args", args.planning_model, want_model),
+]
+bad = 0
+for name, got, want in checks:
+    ok = os.path.normcase(str(got)) == os.path.normcase(str(want))
+    bad += not ok
+    print(f"{'ok  ' if ok else 'FAIL'} {name}: {got}" + ("" if ok else f" (expected {want})"))
+sys.exit(1 if bad else 0)
+PY
+echo "Check passed: code, simglucose and results paths are in $REPO; planning flags parsed as intended."
+
+if [ -n "$DRYRUN" ]; then
+  echo "DRYRUN set: all checks passed, not training."; echo "Job finished: $(date)"; exit 0
+fi
+
+# run table columns: see RUNS_HEADER above
+echo "$CONDITION,$AGENT,$PATIENT,$SEED,$FOLDER,$JOBNUM,$COMMIT,$PINNED,$USE_PLANNING,$PLANNING_MODEL,$(hostname),$(date -Is),start," >> "$RUNS"
+
+set +e
+$CMD
+RC=$?
+set -e
+
+echo "$CONDITION,$AGENT,$PATIENT,$SEED,$FOLDER,$JOBNUM,$COMMIT,$PINNED,$USE_PLANNING,$PLANNING_MODEL,$(hostname),$(date -Is),end,$RC" >> "$RUNS"
+echo "python exit code: $RC"
+echo "---- args.json planning settings (what the run recorded) ----"
+grep -E '"(use_planning|planning_model)"' "$REPO/results/$FOLDER/args.json" || echo "(no args.json found)"
+echo "---- experiment_summary.csv ----"
+cat "$REPO/results/$FOLDER/experiment_summary.csv" || echo "(no summary file found)"
+# One row per rollout, all zeros until planning first trains; so count non-zero rows (row 2 = rollout 0).
+# Expected for 'ablated': no non-zero rows.
+echo "---- planning (from planning_model_log.csv) ----"
+awk -F, 'NR>1 { n++; if ($1!=0 || $2!=0) { if (!f) f=NR-1; a++ } }
+         END { print "rows:", n+0, "| non-zero rows:", a+0, "| first non-zero at rollout:", (f ? f-1 : "none") }' \
+    "$REPO/results/$FOLDER/planning_model_log.csv" || true
+echo "Job finished: $(date)"
+exit $RC

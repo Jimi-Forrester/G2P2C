@@ -1,4 +1,4 @@
-# Reproducing the G2P2C / PPO baselines
+# Reproducing the G2P2C / PPO baselines and the planning experiments
 
 Exact steps to rebuild the environment and rerun the baseline runs on Imperial's CX3 cluster.
 Items marked **TODO** do not exist yet.
@@ -134,3 +134,77 @@ TODO:
 - **TODO:** results
 - **TODO:** paper figures
 - **TODO:** AI-use statement
+
+## 9. Experiment runs: planning conditions (`hpc/experiment.pbs`, tag `tooling-v5`)
+
+These runs use G2P2C with two code changes, both on branch `fix/planning-bugs`. The baseline runs above are unaffected and keep using `~/G2P2C` at `tooling-v4`.
+- `0bc539d`: fixes for the planning step. The imagined reward clip `np.clip(reward, 10, 10)` becomes `np.clip(reward, -10, 10)`. The noise of the 50 planning simulations is now drawn per simulation instead of once for the batch.
+- `94339de`: `--use_planning` is honoured for G2P2C (no longer forced to `yes`), and the new option `--planning_model sample|mean` is added.
+
+| Condition | Flags added to the baseline command | Folder |
+|---|---|---|
+| `fixed` | `--use_planning yes --planning_model sample` | `fixed_g2p2c_p<id>_s<seed>` |
+| `ablated` | `--use_planning no --planning_model sample` | `ablated_g2p2c_p<id>_s<seed>` |
+| `meanpred` | `--use_planning yes --planning_model mean` | `meanpred_g2p2c_p<id>_s<seed>` |
+
+All other arguments are the same as for the baselines. The algorithm code is pinned to `94339defc3ecae9ecf69ce82b01f13f641a1f973`.
+
+### 9.1 Setup (login node): a separate clone
+
+```bash
+git clone https://github.com/Jimi-Forrester/G2P2C.git ~/G2P2C_exp
+cd ~/G2P2C_exp
+git checkout tooling-v5
+```
+
+Use the existing conda env `g2p2c` from section 2. **Do not run `hpc_setup.sh` in `~/G2P2C_exp`**: it would re-point the env's editable `simglucose` install away from `~/G2P2C`. The job script does not need it. It sets `MAIN_PATH=~/G2P2C_exp` and puts `~/G2P2C_exp/environments/simglucose` first on `PYTHONPATH`, so the code, `simglucose` and `results/` all come from this clone. Before training, it checks that this holds.
+
+### 9.2 Dry run
+
+```bash
+cd ~/G2P2C_exp/hpc
+qsub -v CONDITION=fixed,PATIENT=6,DRYRUN=1 experiment.pbs
+```
+
+`experiment.pbs` refuses to start if:
+- `CONDITION`, `PATIENT`, `ONLY_SEEDS` or `SUFFIX` is invalid;
+- `~/runs_experiments.csv` has a different header;
+- `~/G2P2C_exp` is not a clone, has modified tracked files, or has untracked files inside the algorithm folders;
+- the algorithm code differs from `94339de`;
+- the results folder already exists;
+- the Python check fails. That check covers `MAIN_PATH` as the code sees it, where `simglucose` is loaded from, and `use_planning` / `planning_model` after `set_args`.
+
+### 9.3 Launch
+
+One array job (seeds 1, 2, 3) per condition and patient:
+
+```bash
+cd ~/G2P2C_exp/hpc
+qsub -v CONDITION=fixed,PATIENT=6 experiment.pbs
+qsub -v CONDITION=fixed,PATIENT=22 experiment.pbs
+qsub -v CONDITION=ablated,PATIENT=6 experiment.pbs
+qsub -v CONDITION=ablated,PATIENT=22 experiment.pbs
+qsub -v CONDITION=meanpred,PATIENT=6 experiment.pbs
+qsub -v CONDITION=meanpred,PATIENT=22 experiment.pbs
+```
+
+`ONLY_SEEDS` separates seeds with `+`, for example `ONLY_SEEDS=2+3`, because `qsub -v` splits values at commas. `SUFFIX` works as in section 4.
+
+### 9.4 Outputs
+
+- Results: `~/G2P2C_exp/results/<condition>_g2p2c_p<id>_s<seed><suffix>/`.
+- Log: `~/logs/<condition>_g2p2c_p<id>_s<seed><suffix>_<jobnumber>.log`. It is appended to, like the baselines' logs. At the end it shows the planning settings recorded in `args.json` and the planning summary. For `ablated`, expect no non-zero rows.
+- Run table `~/runs_experiments.csv`:
+
+```
+condition,agent,patient_id,seed,folder_id,job_id,head_commit,pinned_commit,use_planning,planning_model,node,time,event,exit_code
+```
+
+### 9.5 Status
+
+- `hpc/experiment.pbs` sha256 `3903c80b31facd5aba97ee23a01acd58df3c569bcb1ace835e0d7edb98aeb358` (LF line endings).
+- Tested on a laptop with a stub `conda` (not on CX3):
+  - dry runs for all three conditions;
+  - every refusal case;
+  - two short real starts, which wrote results, `args.json` and run-table rows into the clone only.
+- **TODO:** cluster dry run; submissions; whether `meanpred` is run.
