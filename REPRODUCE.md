@@ -86,9 +86,11 @@ Each submission is an array job with 3 sub-jobs (seeds 1, 2, 3): 12 sub-jobs in 
 To rerun only some seeds, or to repeat a run into a new folder, two optional settings are available (off by default):
 
 ```bash
-qsub -v AGENT=g2p2c,PATIENT=22,ONLY_SEEDS=2,3 baseline.pbs            # seeds 2 and 3 only; sub-job 1 exits at once
+qsub -v AGENT=g2p2c,PATIENT=22,ONLY_SEEDS=2 baseline.pbs              # seed 2 only; sub-jobs 1 and 3 exit at once
 qsub -v AGENT=g2p2c,PATIENT=6,ONLY_SEEDS=1,SUFFIX=_rerun baseline.pbs  # writes base_g2p2c_p6_s1_rerun
 ```
+
+Give one seed per submission. `qsub -v` separates variables with commas, so `ONLY_SEEDS=2,3` is refused ("qsub: cannot send environment with the job", seen on CX3). The comment at the top of `baseline.pbs` at `tooling-v4` still shows `ONLY_SEEDS=2,3`; that example is wrong.
 
 ## 5. Where outputs go
 
@@ -117,6 +119,7 @@ agent,patient_id,seed,folder_id,job_id,head_commit,pinned_commit,node,time,event
 Tested:
 - Environment equivalence: verified on CX3 on 2026-12-19, file by file (section 2).
 - `baseline.pbs` dry run: passed on CX3 on 2026-12-19 at tag `tooling-v2` (commit `279feb0`), `AGENT=ppo`, `PATIENT=6` and `PATIENT=22` (job arrays 258430 and 258431). All 6 sub-jobs: check passed against `37f7b7e`, Python 3.10.12, torch 2.2.0+cpu, numpy 1.26.3, ended with `DRYRUN set: all checks passed, not training.`
+- `baseline.pbs` dry run at tag `tooling-v4` (commit `20dacc0`): passed on CX3 on 2026-12-20, `AGENT=g2p2c`. `PATIENT=6,ONLY_SEEDS=3` (array 265684): seeds 1 and 2 exited at once with "not in ONLY_SEEDS", seed 3 passed all checks. `PATIENT=6,ONLY_SEEDS=1,SUFFIX=_rerun` (265685): seed 1 passed all checks with folder `base_g2p2c_p6_s1_rerun`. `PATIENT=6,ONLY_SEEDS=1` with no suffix (265686): seed 1 refused, exit 1, because `base_g2p2c_p6_s1` exists, as intended. Each job log starts with the `=====` execution line. `~/runs.csv` unchanged.
 
 Script versions used for our runs (the `head_commit` column of `~/runs.csv` records which one each run used):
 - `tooling-v2` (commit `279feb0`, `baseline.pbs` sha256 `0abcc5f2e17498d8fb12a74183f9fc350e267001122f0a543474e0c060fa0c1c`): all 12 baseline runs submitted on 2026-12-19, walltime 23 h. 9 finished. 3 G2P2C runs were killed by the 23 h limit: `base_g2p2c_p6_s3`, `base_g2p2c_p22_s2`, `base_g2p2c_p22_s3`. Their partial folders were renamed to `killed_20261220_<folder>` and are not used.
