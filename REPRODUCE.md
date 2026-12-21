@@ -138,26 +138,44 @@ TODO:
 - **TODO:** paper figures
 - **TODO:** AI-use statement
 
-## 9. Experiment runs: planning conditions (`hpc/experiment.pbs`, tag `tooling-v5`)
+## 9. Comparison runs, batch B2 (`hpc/experiment.pbs`, tag `tooling-v6`)
 
-These runs use G2P2C with two code changes, both on branch `fix/planning-bugs`. The baseline runs above are unaffected and keep using `~/G2P2C` at `tooling-v4`.
-- `0bc539d`: fixes for the planning step. The imagined reward clip `np.clip(reward, 10, 10)` becomes `np.clip(reward, -10, 10)`. The noise of the 50 planning simulations is now drawn per simulation instead of once for the batch.
-- `94339de`: `--use_planning` is honoured for G2P2C (no longer forced to `yes`), and the new option `--planning_model sample|mean` is added.
+Batch B2 runs PPO and four G2P2C conditions from **one pinned commit** on branch `fix/planning-bugs`. The baseline runs above (batch B1) are unaffected: they keep using `~/G2P2C` at `tooling-v4` with the released code unchanged, and they are the evidence for the reproduction claim. B2 exists because the released code cannot repeat a run from its seed (D20), so B1 runs cannot be paired across conditions.
 
-| Condition | Flags added to the baseline command | Folder |
-|---|---|---|
-| `fixed` | `--use_planning yes --planning_model sample` | `fixed_g2p2c_p<id>_s<seed>` |
-| `ablated` | `--use_planning no --planning_model sample` | `ablated_g2p2c_p<id>_s<seed>` |
-| `meanpred` | `--use_planning yes --planning_model mean` | `meanpred_g2p2c_p<id>_s<seed>` |
+Code changes relative to the released code (upstream `37f7b7e`), all in the pinned commit:
+1. **Seed order (D20)**, `experiments/run_RL_agent.py`: `torch.manual_seed`, `random.seed` and `np.random.seed` are called before the agent and its networks are built, not after. This is the only change that affects every run, PPO included. With it, the same seed gives a bit-identical run (1 thread, same software).
+2. **Planning-search fixes behind a switch**, `--planning_fix yes|no` (default `yes`), `agents/g2p2c/models.py`. With `yes`, the planning search clips imagined rewards to [-10, 10] (D8; released: `np.clip(reward, 10, 10)`) and draws the action and glucose-model noise once per simulated row (D10; released: one draw shared by all 50 rows). With `no`, the search is exactly as released. The switch acts only inside the planning search. Elsewhere the code keeps the released single draw: a batch's sampled values are never used outside planning, and for a single state the two forms give the same draw.
+3. **Planning flags**, `agents/g2p2c` and `experiments/run_RL_agent.py`: `--use_planning` is honoured for G2P2C (the released code forces `yes`), and `--planning_model sample|mean` chooses whether the planning search uses a sampled or the mean glucose-model prediction.
+4. **Diagnostics, logging only**: two new files per G2P2C run, `planning_gate_log.csv` and `planning_diag_log.csv` (section 9.4). They draw no random numbers and do not change training. The laptop test shows the released-code condition is bit-identical, with planning running, to the released code plus change 1 alone.
 
-All other arguments are the same as for the baselines. The algorithm code is pinned to `94339defc3ecae9ecf69ce82b01f13f641a1f973`.
+| Condition | Agent | Planning flags | Folder |
+|---|---|---|---|
+| `ppo` | PPO | (unused) | `ppo_p<id>_s<seed>` |
+| `original` | G2P2C | `--use_planning yes --planning_model sample --planning_fix no` | `original_p<id>_s<seed>` |
+| `fixed` | G2P2C | `--use_planning yes --planning_model sample --planning_fix yes` | `fixed_p<id>_s<seed>` |
+| `ablated` | G2P2C | `--use_planning no --planning_model sample --planning_fix yes` | `ablated_p<id>_s<seed>` |
+| `meanpred` | G2P2C | `--use_planning yes --planning_model mean --planning_fix yes` | `meanpred_p<id>_s<seed>` |
 
-### 9.1 Setup (login node): a separate clone
+All other arguments are the same as for the baselines. **Pairing:** with the same seed, the four G2P2C conditions start from identical networks and produce bit-identical logs until the planning gate first opens. The gate opens when the one-step glucose-prediction RMSE averaged over workers is below 15 mg/dL; it opens at the same rollout in all four, since they are identical until then. From that rollout on, differences between them come from the planning phase.
+
+The algorithm code is pinned to `09b8a02fa071cace4d86259454e2b1ab41023d56`: `280a27a` (seed order, `--planning_fix`, `choices=`) plus `09b8a02` (diagnostics). The flags `--use_planning` and `--planning_model` came earlier, in `94339de`; the D8/D10 fixes in `0bc539d`.
+
+### 9.1 Setup (login node): the separate clone
+
+The clone `~/G2P2C_exp` already exists from `tooling-v5`. Move it to the new tag:
+
+```bash
+cd ~/G2P2C_exp
+git fetch --tags origin
+git checkout tooling-v6
+```
+
+On a fresh account instead:
 
 ```bash
 git clone https://github.com/Jimi-Forrester/G2P2C.git ~/G2P2C_exp
 cd ~/G2P2C_exp
-git checkout tooling-v5
+git checkout tooling-v6
 ```
 
 Use the existing conda env `g2p2c` from section 2. **Do not run `hpc_setup.sh` in `~/G2P2C_exp`**: it would re-point the env's editable `simglucose` install away from `~/G2P2C`. The job script does not need it. It sets `MAIN_PATH=~/G2P2C_exp` and puts `~/G2P2C_exp/environments/simglucose` first on `PYTHONPATH`, so the code, `simglucose` and `results/` all come from this clone. Before training, it checks that this holds.
@@ -166,48 +184,56 @@ Use the existing conda env `g2p2c` from section 2. **Do not run `hpc_setup.sh` i
 
 ```bash
 cd ~/G2P2C_exp/hpc
-qsub -v CONDITION=fixed,PATIENT=6,DRYRUN=1 experiment.pbs
+qsub -v CONDITION=ppo,PATIENT=6,DRYRUN=1 experiment.pbs
+qsub -v CONDITION=original,PATIENT=6,DRYRUN=1 experiment.pbs
 ```
 
 `experiment.pbs` refuses to start if:
 - `CONDITION`, `PATIENT`, `ONLY_SEEDS` or `SUFFIX` is invalid;
-- `~/runs_experiments.csv` has a different header;
+- `~/runs_b2.csv` has a different header;
 - `~/G2P2C_exp` is not a clone, has modified tracked files, or has untracked files inside the algorithm folders;
-- the algorithm code differs from `94339de`;
+- the algorithm code differs from the pinned commit;
 - the results folder already exists;
-- the Python check fails. That check covers `MAIN_PATH` as the code sees it, where `simglucose` is loaded from, and `use_planning` / `planning_model` after `set_args`.
+- the Python check fails. That check covers `MAIN_PATH` as the code sees it, where `simglucose` is loaded from, and `agent`, `use_planning`, `planning_model` and `planning_fix` after `set_args`.
 
 ### 9.3 Launch
 
-One array job (seeds 1, 2, 3) per condition and patient:
+One array job (seeds 1, 2, 3) per condition and patient; 10 array jobs, 30 runs:
 
 ```bash
 cd ~/G2P2C_exp/hpc
-qsub -v CONDITION=fixed,PATIENT=6 experiment.pbs
-qsub -v CONDITION=fixed,PATIENT=22 experiment.pbs
-qsub -v CONDITION=ablated,PATIENT=6 experiment.pbs
-qsub -v CONDITION=ablated,PATIENT=22 experiment.pbs
-qsub -v CONDITION=meanpred,PATIENT=6 experiment.pbs
-qsub -v CONDITION=meanpred,PATIENT=22 experiment.pbs
+for C in ppo original fixed ablated meanpred; do
+  for P in 6 22; do qsub -v CONDITION=$C,PATIENT=$P experiment.pbs; done
+done
 ```
 
-`ONLY_SEEDS` separates seeds with `+`, for example `ONLY_SEEDS=2+3`, because `qsub -v` splits values at commas. `SUFFIX` works as in section 4.
+For seeds 1 to 5, add `-J 1-5` to each `qsub` (50 runs). Seeds 1 to 3 are never dropped. `ONLY_SEEDS` separates seeds with `+`, for example `ONLY_SEEDS=4+5`, because `qsub -v` splits values at commas. `SUFFIX` works as in section 4.
 
 ### 9.4 Outputs
 
-- Results: `~/G2P2C_exp/results/<condition>_g2p2c_p<id>_s<seed><suffix>/`.
-- Log: `~/logs/<condition>_g2p2c_p<id>_s<seed><suffix>_<jobnumber>.log`. It is appended to, like the baselines' logs. At the end it shows the planning settings recorded in `args.json` and the planning summary. For `ablated`, expect no non-zero rows.
-- Run table `~/runs_experiments.csv`:
+- Results: `~/G2P2C_exp/results/<condition>_p<id>_s<seed><suffix>/`, with the same files as the baselines. G2P2C runs also write:
+  - `planning_gate_log.csv`, one row per rollout: `rollout`, `gate_rmse` (the gate statistic), `gate_horizon_rmse`, `start_planning` (gate open), `planning_ran`. The released `planning_model_log.csv` keeps its last values while the gate is closed, so it cannot show whether planning ran; this file can.
+  - `planning_diag_log.csv`, one row per rollout. Where planning ran, it records whether the search's choice of winning row depends on that row's first action. Planning can only teach through the first action, so this is the test of whether the planning update carries a signal. The columns are summarised over the planning states:
+    - `mean_u`, `frac_middle_half`: mid-rank of the winner's first-step noise among the 50 rows. No selection gives 0.5 and 0.48.
+    - `mean_zeff_winner`, `mean_zeff2_winner`, `sd_zeff_winner`: $z_\text{eff} = (a^* - \mu)/\sigma$ of the winning (clamped) action. These set the expected planning gradient: $\partial L/\partial\mu = -z_\text{eff}/\sigma$ and $\partial L/\partial\sigma = (1 - z_\text{eff}^2)/\sigma$. No selection gives about 0 and 1.
+    - `mean_corr_R_z`, `meansq_corr_R_z`, `mean_corr_R_z2`, `meansq_corr_R_z2`: correlation across rows of the planning return with the first-step noise and with its square. With no dependence, the mean square is about $1/49 = 0.02$.
+    - `mean_sd_R`: spread of the return across rows. `mean_model_sigma`: the glucose model's sigma during the search. `mean_sigma_pi`: the policy's sigma.
+    - `n_identical_first_z`: states whose 50 rows had the same first action (expected for `original`, D10).
+    - `dmu_*`, `dsigma_*` (signed and absolute): mean change in the policy's $\mu$ and $\sigma$ over the rollout's states. `_other` covers the PPO and auxiliary updates; `_plan` covers the planning update.
+- Log: `~/logs/<condition>_p<id>_s<seed><suffix>_<jobnumber>.log`. It is appended to, like the baselines' logs. At the end it shows the settings recorded in `args.json` and, for G2P2C, a gate summary (rollouts where the gate was open and where planning ran) and the diagnostics averaged over the planning rollouts. For `ablated`, expect "planning ran: 0".
+- Run table `~/runs_b2.csv`:
 
 ```
-condition,agent,patient_id,seed,folder_id,job_id,head_commit,pinned_commit,use_planning,planning_model,node,time,event,exit_code
+condition,agent,patient_id,seed,folder_id,job_id,head_commit,pinned_commit,use_planning,planning_model,planning_fix,node,time,event,exit_code
 ```
 
 ### 9.5 Status
 
-- `hpc/experiment.pbs` sha256 `3903c80b31facd5aba97ee23a01acd58df3c569bcb1ace835e0d7edb98aeb358` (LF line endings).
-- Tested on a laptop with a stub `conda` (not on CX3):
-  - dry runs for all three conditions;
-  - every refusal case;
-  - two short real starts, which wrote results, `args.json` and run-table rows into the clone only.
-- **TODO:** cluster dry run; submissions; whether `meanpred` is run.
+- Superseded: `tooling-v5` (`experiment.pbs` for `fixed`, `ablated` and `meanpred` at commit `94339de`). It passed a cluster dry run on 2026-12-21 (arrays 277551 to 277557, 21 sub-jobs, all exit 0) and was never used for training.
+- `tooling-v6`: code commits `280a27a` (seed order, `--planning_fix`, `choices=`) and `09b8a02` (diagnostics). Laptop tests passed (log E20):
+  - with planning running, `original` is bit-identical to the released code plus the seed fix alone; the same holds for `ppo`;
+  - the same seed gives a bit-identical run;
+  - the four G2P2C conditions are identical until planning opens;
+  - the diagnostics add no measurable time;
+  - `experiment.pbs` passed a dry run for all five conditions on a laptop harness with a stub `conda`.
+- **TODO:** the cluster dry run, the choice of seeds (1-3 or 1-5), and submissions.

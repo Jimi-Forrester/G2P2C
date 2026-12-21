@@ -5,12 +5,19 @@
 #PBS -J 1-3
 #PBS -j oe
 #
-# Experiment runs of G2P2C with the planning fixes (D8, D10) and the planning flags. One array job = 3 seeds.
+# Comparison runs (batch B2): PPO and G2P2C from ONE pinned commit = the released code plus the seed-order fix (D20),
+# a switch for the planning-search fixes (D8, D10), the planning flags, and logging-only diagnostics.
+# One array job = one condition x one patient x seeds 1-3.
 #   qsub -v CONDITION=<condition>,PATIENT=<id> experiment.pbs
-# CONDITION picks the planning setting; everything else is identical across conditions:
-#   fixed     planning on,  model prediction sampled   (--use_planning yes --planning_model sample)
-#   ablated   planning off                              (--use_planning no  --planning_model sample)
-#   meanpred  planning on,  model prediction = mean     (--use_planning yes --planning_model mean)
+#   qsub -J 1-5 -v CONDITION=<condition>,PATIENT=<id> experiment.pbs     (seeds 1-5; the command line overrides -J below)
+# CONDITION picks the agent and the planning setting; everything else is identical across conditions:
+#   ppo       PPO                                                  (--agent ppo; planning flags unused)
+#   original  G2P2C, planning search as released                  (--use_planning yes --planning_model sample --planning_fix no)
+#   fixed     G2P2C, planning search with D8/D10 fixed            (--use_planning yes --planning_model sample --planning_fix yes)
+#   ablated   G2P2C, planning off                                 (--use_planning no  --planning_model sample --planning_fix yes)
+#   meanpred  G2P2C, fixed search, glucose model mean in planning (--use_planning yes --planning_model mean   --planning_fix yes)
+# With the same seed the four G2P2C conditions start from identical networks and stay bit-identical until the
+# planning gate first opens (laptop test, log E20); after that, differences come from the planning phase.
 # PATIENT is the code's --patient_id: 0-9 = adolescent#001-#010, 10-19 = child#001-#010, 20-29 = adult#001-#010.
 # Dry run (checks everything, trains nothing; finishes in seconds):
 #   qsub -v CONDITION=fixed,PATIENT=6,DRYRUN=1 experiment.pbs
@@ -27,13 +34,14 @@
 # The seed is the array index ($PBS_ARRAY_INDEX), so seeds are 1, 2, 3 and nobody types them by hand.
 set -e
 
-AGENT="g2p2c"
 case "$CONDITION" in
-  fixed)    USE_PLANNING="yes"; PLANNING_MODEL="sample" ;;
-  ablated)  USE_PLANNING="no";  PLANNING_MODEL="sample" ;;
-  meanpred) USE_PLANNING="yes"; PLANNING_MODEL="mean" ;;
+  ppo)      AGENT="ppo";   USE_PLANNING="no";  PLANNING_MODEL="sample"; PLANNING_FIX="yes" ;;
+  original) AGENT="g2p2c"; USE_PLANNING="yes"; PLANNING_MODEL="sample"; PLANNING_FIX="no" ;;
+  fixed)    AGENT="g2p2c"; USE_PLANNING="yes"; PLANNING_MODEL="sample"; PLANNING_FIX="yes" ;;
+  ablated)  AGENT="g2p2c"; USE_PLANNING="no";  PLANNING_MODEL="sample"; PLANNING_FIX="yes" ;;
+  meanpred) AGENT="g2p2c"; USE_PLANNING="yes"; PLANNING_MODEL="mean";   PLANNING_FIX="yes" ;;
   '') echo "ERROR: CONDITION not set. Use: qsub -v CONDITION=fixed,PATIENT=6 experiment.pbs"; exit 1 ;;
-  *)  echo "ERROR: CONDITION must be fixed, ablated or meanpred (got '$CONDITION')"; exit 1 ;;
+  *)  echo "ERROR: CONDITION must be ppo, original, fixed, ablated or meanpred (got '$CONDITION')"; exit 1 ;;
 esac
 
 if [ -z "$PATIENT" ]; then echo "ERROR: PATIENT not set. Use: qsub -v CONDITION=fixed,PATIENT=<id> experiment.pbs"; exit 1; fi
@@ -61,14 +69,15 @@ case "$SUFFIX" in
   *[!a-z0-9_]*) echo "ERROR: SUFFIX may contain only lowercase letters, digits and '_' (got '$SUFFIX')"; exit 1 ;;
 esac
 JOBNUM=$(echo "$PBS_JOBID" | sed 's/[^0-9].*//')
-FOLDER="${CONDITION}_${AGENT}_p${PATIENT}_s${SEED}${SUFFIX}"
+FOLDER="${CONDITION}_p${PATIENT}_s${SEED}${SUFFIX}"
 REPO="$HOME/G2P2C_exp"
-# Algorithm code these runs use: upstream 37f7b7e plus the D8/D10 fixes and the --use_planning/--planning_model flags.
-PINNED="94339defc3ecae9ecf69ce82b01f13f641a1f973"
+# Algorithm code these runs use: upstream 37f7b7e plus the seed-order fix (D20), the --planning_fix switch (D8/D10),
+# the --use_planning/--planning_model flags and the planning diagnostics.
+PINNED="09b8a02fa071cace4d86259454e2b1ab41023d56"
 UPSTREAM="37f7b7e161e9c1e7b702c8eebdc5cc7eb4f81d70"
 ALGO_PATHS="agents utils environments experiments requirements.txt"
-RUNS="$HOME/runs_experiments.csv"
-RUNS_HEADER="condition,agent,patient_id,seed,folder_id,job_id,head_commit,pinned_commit,use_planning,planning_model,node,time,event,exit_code"
+RUNS="$HOME/runs_b2.csv"
+RUNS_HEADER="condition,agent,patient_id,seed,folder_id,job_id,head_commit,pinned_commit,use_planning,planning_model,planning_fix,node,time,event,exit_code"
 
 mkdir -p "$HOME/logs"
 # Create the run table with its header if it does not exist (noclobber makes this safe when 3 seeds start together).
@@ -80,7 +89,7 @@ exec >> "$HOME/logs/${FOLDER}_${JOBNUM}.log" 2>&1
 echo "===== execution of $PBS_JOBID on $(hostname) ====="
 echo "Job started: $(date)"
 echo "Job id: $PBS_JOBID   Condition: $CONDITION   Agent: $AGENT   Patient id: $PATIENT   Seed: $SEED   Folder id: $FOLDER"
-echo "Planning: --use_planning $USE_PLANNING --planning_model $PLANNING_MODEL"
+echo "Planning: --use_planning $USE_PLANNING --planning_model $PLANNING_MODEL --planning_fix $PLANNING_FIX"
 echo "Node: $(hostname)"
 lscpu | grep -E "Model name|^CPU\(s\)" || true
 
@@ -128,27 +137,29 @@ export MAIN_PATH="$REPO"
 export PYTHONPATH="$REPO/environments/simglucose${PYTHONPATH:+:$PYTHONPATH}"
 cd "$REPO/experiments"
 
-ARGS="--agent $AGENT --folder_id $FOLDER --patient_id $PATIENT --return_type average --action_type exponential --device cpu --seed $SEED --debug 0 --use_planning $USE_PLANNING --planning_model $PLANNING_MODEL"
+ARGS="--agent $AGENT --folder_id $FOLDER --patient_id $PATIENT --return_type average --action_type exponential --device cpu --seed $SEED --debug 0 --use_planning $USE_PLANNING --planning_model $PLANNING_MODEL --planning_fix $PLANNING_FIX"
 CMD="python run_RL_agent.py $ARGS"
 echo "Command: $CMD"
 
 # --- check that this command really runs this clone's code with this condition's settings ---
 python - $ARGS <<'PY'
-import os, sys
+import os, sys, importlib
 repo = os.path.realpath(os.environ["MAIN_PATH"])
 sys.path.insert(1, repo)
 from decouple import config
 import simglucose
 from utils.options import Options
-from agents.g2p2c.parameters import set_args
+def flag(name): return sys.argv[sys.argv.index(name) + 1]
+set_args = importlib.import_module(f"agents.{flag('--agent')}.parameters").set_args
 args = set_args(Options().parse())       # parses the same arguments the run gets (sys.argv[1:])
-want_plan, want_model = sys.argv[sys.argv.index("--use_planning") + 1], sys.argv[sys.argv.index("--planning_model") + 1]
 checks = [
     ("MAIN_PATH seen by the code", os.path.realpath(config("MAIN_PATH")), repo),
     ("simglucose loaded from", os.path.dirname(os.path.dirname(os.path.realpath(simglucose.__file__))),
      os.path.join(repo, "environments", "simglucose")),
-    ("use_planning after set_args", args.use_planning, want_plan),
-    ("planning_model after set_args", args.planning_model, want_model),
+    ("agent", args.agent, flag("--agent")),
+    ("use_planning after set_args", args.use_planning, flag("--use_planning")),
+    ("planning_model after set_args", args.planning_model, flag("--planning_model")),
+    ("planning_fix after set_args", args.planning_fix, flag("--planning_fix")),
 ]
 bad = 0
 for name, got, want in checks:
@@ -157,31 +168,41 @@ for name, got, want in checks:
     print(f"{'ok  ' if ok else 'FAIL'} {name}: {got}" + ("" if ok else f" (expected {want})"))
 sys.exit(1 if bad else 0)
 PY
-echo "Check passed: code, simglucose and results paths are in $REPO; planning flags parsed as intended."
+echo "Check passed: code, simglucose and results paths are in $REPO; agent and planning flags parsed as intended."
 
 if [ -n "$DRYRUN" ]; then
   echo "DRYRUN set: all checks passed, not training."; echo "Job finished: $(date)"; exit 0
 fi
 
 # run table columns: see RUNS_HEADER above
-echo "$CONDITION,$AGENT,$PATIENT,$SEED,$FOLDER,$JOBNUM,$COMMIT,$PINNED,$USE_PLANNING,$PLANNING_MODEL,$(hostname),$(date -Is),start," >> "$RUNS"
+echo "$CONDITION,$AGENT,$PATIENT,$SEED,$FOLDER,$JOBNUM,$COMMIT,$PINNED,$USE_PLANNING,$PLANNING_MODEL,$PLANNING_FIX,$(hostname),$(date -Is),start," >> "$RUNS"
 
 set +e
 $CMD
 RC=$?
 set -e
 
-echo "$CONDITION,$AGENT,$PATIENT,$SEED,$FOLDER,$JOBNUM,$COMMIT,$PINNED,$USE_PLANNING,$PLANNING_MODEL,$(hostname),$(date -Is),end,$RC" >> "$RUNS"
+echo "$CONDITION,$AGENT,$PATIENT,$SEED,$FOLDER,$JOBNUM,$COMMIT,$PINNED,$USE_PLANNING,$PLANNING_MODEL,$PLANNING_FIX,$(hostname),$(date -Is),end,$RC" >> "$RUNS"
 echo "python exit code: $RC"
 echo "---- args.json planning settings (what the run recorded) ----"
-grep -E '"(use_planning|planning_model)"' "$REPO/results/$FOLDER/args.json" || echo "(no args.json found)"
+grep -E '"(agent|use_planning|planning_model|planning_fix)"' "$REPO/results/$FOLDER/args.json" || echo "(no args.json found)"
 echo "---- experiment_summary.csv ----"
 cat "$REPO/results/$FOLDER/experiment_summary.csv" || echo "(no summary file found)"
-# One row per rollout, all zeros until planning first trains; so count non-zero rows (row 2 = rollout 0).
-# Expected for 'ablated': no non-zero rows.
-echo "---- planning (from planning_model_log.csv) ----"
-awk -F, 'NR>1 { n++; if ($1!=0 || $2!=0) { if (!f) f=NR-1; a++ } }
-         END { print "rows:", n+0, "| non-zero rows:", a+0, "| first non-zero at rollout:", (f ? f-1 : "none") }' \
-    "$REPO/results/$FOLDER/planning_model_log.csv" || true
+if [ "$AGENT" = "g2p2c" ]; then
+  # planning_gate_log.csv: one row per rollout; column 5 = 1 if the planning phase ran in that rollout.
+  # Expected for 'ablated': planning never runs (the gate column 4 still records when it would have opened).
+  echo "---- planning gate (from planning_gate_log.csv) ----"
+  awk -F, 'NR>1 { n++; if ($4==1) { g++; if (gf=="") gf=$1 } if ($5==1) { r++; if (rf=="") rf=$1 } }
+           END { print "rollouts:", n+0, "| gate open:", g+0, "(first at rollout", (gf=="" ? "none" : gf) ")",
+                 "| planning ran:", r+0, "(first at rollout", (rf=="" ? "none" : rf) ")" }' \
+      "$REPO/results/$FOLDER/planning_gate_log.csv" || true
+  # planning_diag_log.csv: means over the rollouts where planning ran. No selection on the first action:
+  # mean_u 0.5, frac_middle_half 0.48, mean_zeff_winner 0, mean_zeff2_winner about 1, meansq_corr_R_z about 0.02 (1/(n-1)).
+  echo "---- planning diagnostics (from planning_diag_log.csv; means over rollouts where planning ran) ----"
+  awk -F, 'NR==1 { for (i=1; i<=NF; i++) h[i]=$i; nf=NF; next }
+           $2==1 { k++; for (i=3; i<=nf; i++) if ($i!="nan") { s[i]+=$i; c[i]++ } }
+           END { print "planning rollouts:", k+0; for (i=3; i<=nf; i++) if (c[i]) printf "  %s %.4g\n", h[i], s[i]/c[i] }' \
+      "$REPO/results/$FOLDER/planning_diag_log.csv" || true
+fi
 echo "Job finished: $(date)"
 exit $RC
