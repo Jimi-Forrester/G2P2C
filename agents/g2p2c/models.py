@@ -211,7 +211,9 @@ class ActorNetwork(nn.Module):
                 first_action = action
                 first_mu = mu
                 first_sigma = sigma
-            _, _, cgm_pred = self.GlucoseModel.forward(lstmOut, action, mode)
+            cgm_mu, _, cgm_pred = self.GlucoseModel.forward(lstmOut, action, mode) # Edited to keep cgm_mu
+            if getattr(self.args, 'planning_model', 'sample') == 'mean': # Added: If using mean flag, model prediction uses mean rather than sample
+                cgm_pred = cgm_mu
             bg = core.inverse_linear_scaling(y=cgm_pred.detach().cpu().numpy(), x_min=self.args.glucose_min, x_max=self.args.glucose_max)
             reward = np.array([[composite_reward(self.args, state=xi, reward=None)] for xi in bg])
             reward = reward / (math.sqrt(rew_norm_var + 1e-8))

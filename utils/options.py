@@ -108,6 +108,7 @@ class Options:
 
         # planning phase
         self.parser.add_argument('--use_planning', type=str, default='no', help='no, yes')
+        self.parser.add_argument('--planning_model', type=str, default='sample', help='sample, mean') # Added: planning will sample from model distribution, or use models mean
         self.parser.add_argument('--planning_n_step', type=int, default=3, help='')
         self.parser.add_argument('--n_planning_simulations', type=int, default=5, help='')
         self.parser.add_argument('--n_plan_epochs', type=int, default=1, help='')
