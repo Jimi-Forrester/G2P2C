@@ -152,6 +152,9 @@ def set_agent_parameters(args):
 
 def main():
     args = Options().parse()
+    torch.manual_seed(args.seed)  # Fix reproducibility error: seed before the agent and its networks are built (was after set_agent_parameters)
+    random.seed(args.seed)
+    np.random.seed(args.seed)
     args, agent, device = set_agent_parameters(args)
 
     with open(args.experiment_dir + '/args.json', 'w') as fp:
@@ -162,10 +165,6 @@ def main():
         print("\nOptions =================>")
         print(vars(args))  # pprint(vars(args), indent=4)
         print('\nDevice which the program run on:', device)
-
-    torch.manual_seed(args.seed)
-    random.seed(args.seed)
-    np.random.seed(args.seed)
 
     patients, env_ids = get_patient_env()  # note: left here so that type of subject can be selected.
     agent.run(args, patients, env_ids, args.seed)

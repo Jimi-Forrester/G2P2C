@@ -107,8 +107,10 @@ class Options:
         self.parser.add_argument('--aux_pi_coef', type=float, default=1, help='')
 
         # planning phase
-        self.parser.add_argument('--use_planning', type=str, default='no', help='no, yes')
-        self.parser.add_argument('--planning_model', type=str, default='sample', help='sample, mean') # Added: planning will sample from model distribution, or use models mean
+        self.parser.add_argument('--use_planning', type=str, default='no', choices=['no', 'yes'], help='no, yes')
+        self.parser.add_argument('--planning_model', type=str, default='sample', choices=['sample', 'mean'], help='sample, mean') # Added: planning will sample from model distribution, or use models mean
+        self.parser.add_argument('--planning_fix', type=str, default='yes', choices=['yes', 'no'],
+                                 help='yes: planning search with the D8/D10 fixes; no: the planning search as released (reward clip [10, 10], one noise draw shared by all rows). Affects only the planning search.') # Added
         self.parser.add_argument('--planning_n_step', type=int, default=3, help='')
         self.parser.add_argument('--n_planning_simulations', type=int, default=5, help='')
         self.parser.add_argument('--n_plan_epochs', type=int, default=1, help='')

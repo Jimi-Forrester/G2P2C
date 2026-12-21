@@ -64,7 +64,7 @@ class GlucoseModel(nn.Module):
         self.cgm_sigma = NormedLinear(self.last_hidden, self.output, scale=0.1)
         self.normal = torch.distributions.Normal(0, 1)
 
-    def forward(self, extract_state, action, mode):
+    def forward(self, extract_state, action, mode, row_noise=False):
         concat_dim = 1 if (mode == 'batch') else 0
         concat_state_action = torch.cat((extract_state, action), dim=concat_dim)
         fc_output1 = F.relu(self.fc_layer1(concat_state_action))
@@ -77,7 +77,10 @@ class GlucoseModel(nn.Module):
         # cgm = cgm_mu
         # probabilistic
         cgm_sigma = F.softplus(self.cgm_sigma(fc_output) + 1e-5)
-        z = self.normal.sample(cgm_mu.shape) ## Changed from z = self.normal.sample()
+        # D10 fix, applied only where it matters: row_noise=True (the planning search, --planning_fix yes) draws one
+        # noise value per row; otherwise one draw, as released. Outside the planning search the sampled value of a
+        # batch is never used, and for a single state both forms give the same draw, so nothing else changes.
+        z = self.normal.sample(cgm_mu.shape) if row_noise else self.normal.sample()  # released: z = self.normal.sample()
         cgm = cgm_mu + cgm_sigma * z
         cgm = torch.clamp(cgm, -1, 1)
         return cgm_mu, cgm_sigma, cgm
@@ -104,13 +107,14 @@ class ActionModule(nn.Module):
         self.sigma = NormedLinear(self.last_hidden, self.output, scale=0.1)
         self.normalDistribution = torch.distributions.Normal
 
-    def forward(self, extract_states, action_type='N'):
+    def forward(self, extract_states, action_type='N', row_noise=False):
         fc_output1 = F.relu(self.fc_layer1(extract_states))
         fc_output2 = F.relu(self.fc_layer2(fc_output1))
         fc_output = F.relu(self.fc_layer3(fc_output2))
         mu = F.tanh(self.mu(fc_output))
         sigma = F.sigmoid(self.sigma(fc_output) + 1e-5)
-        z = self.normalDistribution(0, 1).sample(mu.shape) ## Changed from z = self.normalDistribution(0, 1).sample()
+        # D10 fix, planning search only (see GlucoseModel.forward). Released: z = self.normalDistribution(0, 1).sample()
+        z = self.normalDistribution(0, 1).sample(mu.shape) if row_noise else self.normalDistribution(0, 1).sample()
         action = mu + sigma * z
         action = torch.clamp(action, -1, 1)
         try:
@@ -203,21 +207,25 @@ class ActorNetwork(nn.Module):
     def expert_MCTS_rollout(self, s, feat, mode, rew_norm_var=1):
         batch_size = s.shape[0]
         first_action, first_mu, first_sigma, cum_reward, mu, sigma = 0, 0, 0, 0, 0, 0
+        fix = getattr(self.args, 'planning_fix', 'yes') == 'yes'  # Added: --planning_fix yes = D8/D10 fixed; no = as released
         for i in range(self.planning_n_step):
             extract_states, lstmOut = self.FeatureExtractor.forward(s, feat, mode) #.detach()# todo: fix handcraft features
             extract_states, lstmOut = extract_states.detach(), lstmOut.detach()
-            mu, sigma, action, log_prob = self.ActionModule.forward(extract_states)
+            mu, sigma, action, log_prob = self.ActionModule.forward(extract_states, row_noise=fix)
             if i == 0:
                 first_action = action
                 first_mu = mu
                 first_sigma = sigma
-            cgm_mu, _, cgm_pred = self.GlucoseModel.forward(lstmOut, action, mode) # Edited to keep cgm_mu
+            cgm_mu, _, cgm_pred = self.GlucoseModel.forward(lstmOut, action, mode, row_noise=fix) # Edited to keep cgm_mu
             if getattr(self.args, 'planning_model', 'sample') == 'mean': # Added: If using mean flag, model prediction uses mean rather than sample
                 cgm_pred = cgm_mu
             bg = core.inverse_linear_scaling(y=cgm_pred.detach().cpu().numpy(), x_min=self.args.glucose_min, x_max=self.args.glucose_max)
             reward = np.array([[composite_reward(self.args, state=xi, reward=None)] for xi in bg])
             reward = reward / (math.sqrt(rew_norm_var + 1e-8))
-            reward = np.clip(reward, -10, 10) ## Changed from -- reward = np.clip(reward, 10, 10)
+            if fix:
+                reward = np.clip(reward, -10, 10)  # D8 fix
+            else:
+                reward = np.clip(reward, 10, 10)  # as released (D8): every imagined reward becomes 10
             discount = (self.args.gamma ** i)
             cum_reward += (reward * discount)
 
