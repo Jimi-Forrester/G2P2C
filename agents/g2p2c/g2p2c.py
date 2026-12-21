@@ -83,6 +83,26 @@ class G2P2C:
         self.save_log([['policy_grad', 'value_grad', 'val_loss', 'exp_var', 'true_var', 'pi_loss', 'avg_rew']], '/model_log')
         self.save_log([['vf_aux_grad', 'vf_aux_loss', 'pi_aux_grad', 'pi_aux_loss']], '/aux_model_log')
         self.save_log([['plan_grad', 'plan_loss']], '/planning_model_log')
+        #---- DIAGNOSTICS ----#
+        # Nothing in a DIAGNOSTICS block changes training or draws random numbers. One row per rollout.
+        # planning_gate_log: the gate statistic and whether the planning phase ran in this rollout.
+        # planning_diag_log: does the planning search select on the first action (the only thing planning can teach)?
+        #   per planning state: rows' first-step noise z, return R, winner w; u = mid-rank of z_w among the rows
+        #   (0.5 and middle half 0.48 for 50 rows if the winner ignores the first action); zeff = (a* - mu) / sigma of
+        #   the (clamped) winning action, which sets the expected gradient (d/dmu = -zeff/sigma, d/dsigma = (1 - zeff^2)/sigma);
+        #   corr(R, z), corr(R, z^2) across rows; sd of R across rows; the glucose model's sigma during the search.
+        #   dmu/dsigma: mean change of the policy's mu and sigma over this rollout's states, from the PPO and aux
+        #   updates (_other) and from the planning update (_plan). NaN where not applicable.
+        self.save_log([['rollout', 'gate_rmse', 'gate_horizon_rmse', 'start_planning', 'planning_ran']], '/planning_gate_log')
+        self.save_log([['rollout', 'planning_ran', 'n_states', 'n_identical_first_z', 'n_constant_return',
+                        'mean_u', 'frac_middle_half', 'mean_z_winner', 'mean_zeff_winner', 'mean_zeff2_winner',
+                        'sd_zeff_winner', 'mean_corr_R_z', 'meansq_corr_R_z', 'mean_corr_R_z2', 'meansq_corr_R_z2',
+                        'mean_sd_R', 'mean_model_sigma', 'mean_sigma_pi',
+                        'dmu_other', 'absdmu_other', 'dsigma_other', 'absdsigma_other',
+                        'dmu_plan', 'absdmu_plan', 'dsigma_plan', 'absdsigma_plan']], '/planning_diag_log')
+        self.diag_planning = None
+        self.gate_rmse, self.gate_horizon_rmse = float('nan'), float('nan')
+        #---- END DIAGNOSTICS ----#
         self.save_log([['ri', 'alive_steps', 'normo', 'hypo', 'sev_hypo', 'hyper', 'lgbi', 'hgbi',
                         'sev_hyper', 'rollout', 'trial']], '/evaluation_log')
         self.model_logs = torch.zeros(7, device=self.device)
@@ -206,6 +226,9 @@ class G2P2C:
         planning_loss_log = torch.zeros(1, device=self.device)
         planning_grad, count = torch.zeros(1, device=self.device), torch.zeros(1, device=self.device)
         continue_training, buffer_len = True, self.rollout_buffer['len']
+        #---- DIAGNOSTICS ----#
+        d_R, d_z, d_w, d_zeff, d_msig, d_sigpi = [], [], [], [], [], []
+        #---- END DIAGNOSTICS ----#
         for i in range(self.n_plan_epochs):
             start_idx, n_batch = 0, 0
             while start_idx < buffer_len:
@@ -227,6 +250,15 @@ class G2P2C:
                     index = index[0]
                     dst = self.distribution(mu[index], sigma[index])
                     expert_loss += -dst.log_prob(expert_pi[index].detach())
+                    #---- DIAGNOSTICS ----#
+                    with torch.no_grad():
+                        d_R.append(returns_batch[:, 0].detach().clone())
+                        d_z.append(self.policy.Actor.diag_first_z[:, 0].detach().clone())
+                        d_w.append(int(index))
+                        d_zeff.append(((expert_pi[index] - mu[index]) / sigma[index]).detach().reshape(-1)[0].item())
+                        d_msig.append(self.policy.Actor.diag_model_sigma)
+                        d_sigpi.append(sigma[index].detach().reshape(-1)[0].item())
+                    #---- END DIAGNOSTICS ----#
                 expert_loss = expert_loss / (old_states_batch.shape[0])
                 expert_loss.backward()
                 planning_grad += torch.nn.utils.clip_grad_norm_(self.policy.Actor.parameters(), self.grad_clip)
@@ -237,8 +269,53 @@ class G2P2C:
             if not continue_training:
                 break
         mean_pi_grad = planning_grad / count if count != 0 else 0
+        #---- DIAGNOSTICS ----#
+        self.diag_planning = self.planning_diagnostics(d_R, d_z, d_w, d_zeff, d_msig, d_sigpi)
+        #---- END DIAGNOSTICS ----#
         print('successful policy Expert Update')
         return mean_pi_grad, planning_loss_log
+
+    #---- DIAGNOSTICS ----#
+    @staticmethod
+    def planning_diagnostics(d_R, d_z, d_w, d_zeff, d_msig, d_sigpi):
+        nan = float('nan')
+        if len(d_R) == 0:
+            return None
+        R, z = torch.stack(d_R).double(), torch.stack(d_z).double()  # states x rows
+        n_states, n_rows = R.shape
+        w = torch.tensor(d_w)
+        zw = z[torch.arange(n_states), w]
+        identical = (z.max(1).values - z.min(1).values) == 0
+        const_R = R.std(1) == 0
+        ok = ~identical
+        less = (z < zw[:, None]).sum(1).double()
+        equal = (z == zw[:, None]).sum(1).double()
+        u = (less + (equal + 1) / 2 - 0.5) / n_rows  # mid-rank, scaled to (0, 1)
+
+        def corr(a, b):
+            a, b = a - a.mean(1, keepdim=True), b - b.mean(1, keepdim=True)
+            den = (a.pow(2).sum(1) * b.pow(2).sum(1)).sqrt()
+            return torch.where(den > 0, (a * b).sum(1) / den, torch.full_like(den, nan))
+        c1, c2 = corr(R, z), corr(R, z * z)
+        zeff = torch.tensor(d_zeff, dtype=torch.float64)
+
+        def m(x):
+            x = x[~torch.isnan(x)]
+            return x.mean().item() if x.numel() else nan
+        return dict(n_states=n_states, n_identical_first_z=int(identical.sum()), n_constant_return=int(const_R.sum()),
+                    mean_u=m(u[ok]), frac_middle_half=m(((u > 0.25) & (u < 0.75)).double()[ok]),
+                    mean_z_winner=m(zw[ok]), mean_zeff_winner=m(zeff), mean_zeff2_winner=m(zeff * zeff),
+                    sd_zeff_winner=zeff.std().item() if n_states > 1 else nan,
+                    mean_corr_R_z=m(c1[ok]), meansq_corr_R_z=m((c1 * c1)[ok]),
+                    mean_corr_R_z2=m(c2[ok]), meansq_corr_R_z2=m((c2 * c2)[ok]),
+                    mean_sd_R=m(R.std(1)), mean_model_sigma=sum(d_msig) / len(d_msig),
+                    mean_sigma_pi=sum(d_sigpi) / len(d_sigpi))
+
+    def policy_snapshot(self):  # mu, sigma on this rollout's states (no random draw)
+        with torch.no_grad():
+            mu, sigma = self.policy.Actor.policy_mean_std(self.rollout_buffer['s_hist'], self.rollout_buffer['s_handcraft'])
+        return mu.detach().clone(), sigma.detach().clone()
+    #---- END DIAGNOSTICS ----#
 
     def train_vf(self):
         print('Running vf update...')
@@ -364,6 +441,10 @@ class G2P2C:
             self.adv, self.v_targ = self.compute_gae()
 
         self.prepare_rollout_buffer()
+        #---- DIAGNOSTICS ----#
+        snap0 = self.policy_snapshot()
+        self.diag_planning = None
+        #---- END DIAGNOSTICS ----#
         self.model_logs[6] = self.avg_rew
         self.model_logs[0], self.model_logs[5] = self.train_pi()
         self.model_logs[1], self.model_logs[2], self.model_logs[3], self.model_logs[4]  = self.train_vf()
@@ -372,13 +453,42 @@ class G2P2C:
             if (rollout + 1) % self.aux_frequency == 0:
                 self.aux_model_logs[0], self.aux_model_logs[1], self.aux_model_logs[2], self.aux_model_logs[3] = self.train_aux()
 
+        #---- DIAGNOSTICS ----#
+        snap1 = self.policy_snapshot()
+        planning_ran = self.use_planning and self.start_planning
+        #---- END DIAGNOSTICS ----#
         if self.use_planning and self.start_planning:
         #if self.use_planning:
             self.planning_model_logs[0], self.planning_model_logs[1] = self.train_MCTS_planning()
 
+        #---- DIAGNOSTICS ----#
+        self.save_diagnostics(rollout, planning_ran, snap0, snap1)
+        #---- END DIAGNOSTICS ----#
         self.save_log([self.model_logs.detach().cpu().flatten().numpy()], '/model_log')
         self.save_log([self.aux_model_logs.detach().cpu().flatten().numpy()], '/aux_model_log')
         self.save_log([self.planning_model_logs.detach().cpu().flatten().numpy()], '/planning_model_log')
+
+    #---- DIAGNOSTICS ----#
+    def save_diagnostics(self, rollout, planning_ran, snap0, snap1):
+        nan = float('nan')
+        self.save_log([[rollout, self.gate_rmse, self.gate_horizon_rmse, int(self.start_planning), int(planning_ran)]],
+                      '/planning_gate_log')
+
+        def change(a, b):
+            return [(b - a).mean().item(), (b - a).abs().mean().item()]
+        other = change(snap0[0], snap1[0]) + change(snap0[1], snap1[1])
+        plan = [nan] * 4
+        if planning_ran:
+            snap2 = self.policy_snapshot()
+            plan = change(snap1[0], snap2[0]) + change(snap1[1], snap2[1])
+        d = self.diag_planning or {}
+        keys = ['n_states', 'n_identical_first_z', 'n_constant_return', 'mean_u', 'frac_middle_half', 'mean_z_winner',
+                'mean_zeff_winner', 'mean_zeff2_winner', 'sd_zeff_winner', 'mean_corr_R_z', 'meansq_corr_R_z',
+                'mean_corr_R_z2', 'meansq_corr_R_z2', 'mean_sd_R', 'mean_model_sigma', 'mean_sigma_pi']
+        row = [rollout, int(planning_ran)] + [d.get(k, nan) for k in keys]
+        row += [other[0], other[1], other[2], other[3], plan[0], plan[1], plan[2], plan[3]]
+        self.save_log([row], '/planning_diag_log')
+    #---- END DIAGNOSTICS ----#
 
     def decay_lr(self):
         self.entropy_coef = 0  # self.entropy_coef / 100
@@ -424,6 +534,9 @@ class G2P2C:
                 horizon_rmse += a_horizonBG_rmse
 
             self.start_planning = True if (rmse/self.n_training_workers < 15) else False
+            #---- DIAGNOSTICS ----#
+            self.gate_rmse, self.gate_horizon_rmse = float(rmse / self.n_training_workers), float(horizon_rmse / self.n_training_workers)
+            #---- END DIAGNOSTICS ----#
             print('The mean rmse for glucose prediction of Actor: {}'.format(rmse/self.n_training_workers))
             print('The mean horizon rmse => {}'.format(horizon_rmse / self.n_training_workers))
             t2 = time.time()

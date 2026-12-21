@@ -83,6 +83,9 @@ class GlucoseModel(nn.Module):
         z = self.normal.sample(cgm_mu.shape) if row_noise else self.normal.sample()  # released: z = self.normal.sample()
         cgm = cgm_mu + cgm_sigma * z
         cgm = torch.clamp(cgm, -1, 1)
+        #---- DIAGNOSTICS ----#
+        self.last_sigma = cgm_sigma.detach()  # recorded for the diagnostics; no effect on training
+        #---- END DIAGNOSTICS ----#
         return cgm_mu, cgm_sigma, cgm
 
 
@@ -115,6 +118,9 @@ class ActionModule(nn.Module):
         sigma = F.sigmoid(self.sigma(fc_output) + 1e-5)
         # D10 fix, planning search only (see GlucoseModel.forward). Released: z = self.normalDistribution(0, 1).sample()
         z = self.normalDistribution(0, 1).sample(mu.shape) if row_noise else self.normalDistribution(0, 1).sample()
+        #---- DIAGNOSTICS ----#
+        self.last_z = z.detach()  # recorded for the diagnostics; no effect on training
+        #---- END DIAGNOSTICS ----#
         action = mu + sigma * z
         action = torch.clamp(action, -1, 1)
         try:
@@ -132,6 +138,16 @@ class ActionModule(nn.Module):
         # sigma = F.softplus(self.sigma(fc_output) + 1e-5)
         # sigma = torch.clamp(sigma, 1e-5, 0.33)
         return mu, sigma, action, log_prob
+
+    #---- DIAGNOSTICS ----#
+    def mean_std(self, extract_states):  # mu and sigma as in forward(), with no random draw
+        fc_output1 = F.relu(self.fc_layer1(extract_states))
+        fc_output2 = F.relu(self.fc_layer2(fc_output1))
+        fc_output = F.relu(self.fc_layer3(fc_output2))
+        mu = F.tanh(self.mu(fc_output))
+        sigma = F.sigmoid(self.sigma(fc_output) + 1e-5)
+        return mu, sigma
+    #---- END DIAGNOSTICS ----#
 
 
 class ValueModule(nn.Module):
@@ -200,6 +216,12 @@ class ActorNetwork(nn.Module):
             s = torch.cat((s[:, 1:self.args.feature_history, :], s_new), dim=1)
         return s
 
+    #---- DIAGNOSTICS ----#
+    def policy_mean_std(self, s, feat):  # the policy's mu and sigma for a batch of states (no random draw)
+        extract_states, _ = self.FeatureExtractor.forward(s, feat, 'batch')
+        return self.ActionModule.mean_std(extract_states)
+    #---- END DIAGNOSTICS ----#
+
     def expert_search(self, s, feat, rew_norm_var, mode):
         pi, mu, sigma, s_e, f_e, r = self.expert_MCTS_rollout(s, feat, mode, rew_norm_var)
         return pi, mu, sigma, s_e, f_e, r
@@ -208,6 +230,9 @@ class ActorNetwork(nn.Module):
         batch_size = s.shape[0]
         first_action, first_mu, first_sigma, cum_reward, mu, sigma = 0, 0, 0, 0, 0, 0
         fix = getattr(self.args, 'planning_fix', 'yes') == 'yes'  # Added: --planning_fix yes = D8/D10 fixed; no = as released
+        #---- DIAGNOSTICS ----#
+        model_sigma = 0
+        #---- END DIAGNOSTICS ----#
         for i in range(self.planning_n_step):
             extract_states, lstmOut = self.FeatureExtractor.forward(s, feat, mode) #.detach()# todo: fix handcraft features
             extract_states, lstmOut = extract_states.detach(), lstmOut.detach()
@@ -216,7 +241,13 @@ class ActorNetwork(nn.Module):
                 first_action = action
                 first_mu = mu
                 first_sigma = sigma
+                #---- DIAGNOSTICS ----#
+                self.diag_first_z = self.ActionModule.last_z.expand_as(mu)  # each row's first-step noise
+                #---- END DIAGNOSTICS ----#
             cgm_mu, _, cgm_pred = self.GlucoseModel.forward(lstmOut, action, mode, row_noise=fix) # Edited to keep cgm_mu
+            #---- DIAGNOSTICS ----#
+            model_sigma += self.GlucoseModel.last_sigma.mean().item() / self.planning_n_step
+            #---- END DIAGNOSTICS ----#
             if getattr(self.args, 'planning_model', 'sample') == 'mean': # Added: If using mean flag, model prediction uses mean rather than sample
                 cgm_pred = cgm_mu
             bg = core.inverse_linear_scaling(y=cgm_pred.detach().cpu().numpy(), x_min=self.args.glucose_min, x_max=self.args.glucose_max)
@@ -239,6 +270,9 @@ class ActorNetwork(nn.Module):
             s = self.update_state(s, cgm_pred, action, batch_size)
             feat[0] += 1  #todo: quick fix for integrating the 'n', wont work other handcraft feat
         cum_reward = torch.as_tensor(cum_reward, dtype=torch.float32, device=self.device)
+        #---- DIAGNOSTICS ----#
+        self.diag_model_sigma = model_sigma  # the glucose model's mean sigma over the search
+        #---- END DIAGNOSTICS ----#
         return first_action, first_mu, first_sigma, s, feat, cum_reward
 
     def horizon_error(self, s, feat, actions, real_glucose, mode):
