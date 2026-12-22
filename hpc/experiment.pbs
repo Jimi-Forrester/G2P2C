@@ -5,9 +5,9 @@
 #PBS -J 1-3
 #PBS -j oe
 #
-# Comparison runs (batch B2): PPO and G2P2C from ONE pinned commit = the released code plus the seed-order fix (D20),
-# a switch for the planning-search fixes (D8, D10), the planning flags, and logging-only diagnostics.
-# One array job = one condition x one patient x seeds 1-3.
+# Comparison runs (batches B2, B3): PPO and G2P2C from ONE pinned commit = the released code plus the seed-order fix
+# (D20), a switch for the planning-search fixes (D8, D10), the planning flags, logging-only diagnostics, and switches
+# for the auxiliary phase (--aux_mode, --aux_fix for D9). One array job = one condition x one patient x seeds 1-3.
 #   qsub -v CONDITION=<condition>,PATIENT=<id> experiment.pbs
 #   qsub -J 1-5 -v CONDITION=<condition>,PATIENT=<id> experiment.pbs     (seeds 1-5; the command line overrides -J below)
 # CONDITION picks the agent and the planning setting; everything else is identical across conditions:
@@ -16,8 +16,15 @@
 #   fixed     G2P2C, planning search with D8/D10 fixed            (--use_planning yes --planning_model sample --planning_fix yes)
 #   ablated   G2P2C, planning off                                 (--use_planning no  --planning_model sample --planning_fix yes)
 #   meanpred  G2P2C, fixed search, glucose model mean in planning (--use_planning yes --planning_model mean   --planning_fix yes)
-# With the same seed the four G2P2C conditions start from identical networks and stay bit-identical until the
-# planning gate first opens (laptop test, log E20); after that, differences come from the planning phase.
+#   aux_off   G2P2C, planning off, auxiliary phase off            (--use_planning no --aux_mode off)
+#   aux_fixed G2P2C, planning off, auxiliary phase with D9 fixed  (--use_planning no --aux_fix yes)
+#   all_fixed      G2P2C, every known bug fixed: D8/D10 and D9    (--use_planning yes --planning_model sample --planning_fix yes --aux_fix yes)
+#   all_fixed_mean as all_fixed, with the glucose model mean      (--use_planning yes --planning_model mean   --planning_fix yes --aux_fix yes)
+# The other G2P2C conditions (all but aux_off, aux_fixed, all_fixed, all_fixed_mean) run the auxiliary phase as released (--aux_mode dual --aux_fix no).
+# With the same seed all G2P2C conditions start from identical networks. The four planning conditions stay
+# bit-identical until the planning gate first opens (laptop test, log E20); aux_off and aux_fixed stay identical to
+# ablated until the first auxiliary update (laptop test, log E23). aux_fixed, all_fixed and all_fixed_mean differ only
+# in planning, so they stay identical to each other until their own planning gate first opens.
 # PATIENT is the code's --patient_id: 0-9 = adolescent#001-#010, 10-19 = child#001-#010, 20-29 = adult#001-#010.
 # Dry run (checks everything, trains nothing; finishes in seconds):
 #   qsub -v CONDITION=fixed,PATIENT=6,DRYRUN=1 experiment.pbs
@@ -26,22 +33,28 @@
 #                    The other sub-jobs of the array exit at once and do nothing.
 #   SUFFIX=_rerun    append to the folder id (lowercase letters, digits, '_'), for a deliberate repeat run.
 #
-# The repo must be a SEPARATE clone at ~/G2P2C_exp, checked out at a tag that contains this script.
-# ~/G2P2C (the baseline clone, unmodified algorithm code) is never used or touched by this script.
-# Do not run hpc_setup.sh in ~/G2P2C_exp: it would re-point the shared conda env's simglucose install.
+# Submit from the hpc/ folder of a SEPARATE clone (e.g. ~/G2P2C_b3/hpc), checked out at a tag that contains this
+# script: the clone is the parent of the folder qsub is run from ($PBS_O_WORKDIR). Batch B2 used ~/G2P2C_exp.
+# ~/G2P2C (the baseline clone, unmodified algorithm code) is refused and never touched by this script.
+# Do not run hpc_setup.sh in an experiment clone: it would re-point the shared conda env's simglucose install.
 # This script instead sets MAIN_PATH and PYTHONPATH so that the code, simglucose and results/ all come from
-# ~/G2P2C_exp, and checks that they do before training.
+# the clone, and checks that they do before training.
 # The seed is the array index ($PBS_ARRAY_INDEX), so seeds are 1, 2, 3 and nobody types them by hand.
 set -e
 
+AUX_MODE="dual"; AUX_FIX="no"
 case "$CONDITION" in
-  ppo)      AGENT="ppo";   USE_PLANNING="no";  PLANNING_MODEL="sample"; PLANNING_FIX="yes" ;;
-  original) AGENT="g2p2c"; USE_PLANNING="yes"; PLANNING_MODEL="sample"; PLANNING_FIX="no" ;;
-  fixed)    AGENT="g2p2c"; USE_PLANNING="yes"; PLANNING_MODEL="sample"; PLANNING_FIX="yes" ;;
-  ablated)  AGENT="g2p2c"; USE_PLANNING="no";  PLANNING_MODEL="sample"; PLANNING_FIX="yes" ;;
-  meanpred) AGENT="g2p2c"; USE_PLANNING="yes"; PLANNING_MODEL="mean";   PLANNING_FIX="yes" ;;
+  ppo)       AGENT="ppo";   USE_PLANNING="no";  PLANNING_MODEL="sample"; PLANNING_FIX="yes"; AUX_MODE="off" ;;
+  original)  AGENT="g2p2c"; USE_PLANNING="yes"; PLANNING_MODEL="sample"; PLANNING_FIX="no" ;;
+  fixed)     AGENT="g2p2c"; USE_PLANNING="yes"; PLANNING_MODEL="sample"; PLANNING_FIX="yes" ;;
+  ablated)   AGENT="g2p2c"; USE_PLANNING="no";  PLANNING_MODEL="sample"; PLANNING_FIX="yes" ;;
+  meanpred)  AGENT="g2p2c"; USE_PLANNING="yes"; PLANNING_MODEL="mean";   PLANNING_FIX="yes" ;;
+  aux_off)   AGENT="g2p2c"; USE_PLANNING="no";  PLANNING_MODEL="sample"; PLANNING_FIX="yes"; AUX_MODE="off" ;;
+  aux_fixed) AGENT="g2p2c"; USE_PLANNING="no";  PLANNING_MODEL="sample"; PLANNING_FIX="yes"; AUX_FIX="yes" ;;
+  all_fixed)      AGENT="g2p2c"; USE_PLANNING="yes"; PLANNING_MODEL="sample"; PLANNING_FIX="yes"; AUX_FIX="yes" ;;
+  all_fixed_mean) AGENT="g2p2c"; USE_PLANNING="yes"; PLANNING_MODEL="mean";   PLANNING_FIX="yes"; AUX_FIX="yes" ;;
   '') echo "ERROR: CONDITION not set. Use: qsub -v CONDITION=fixed,PATIENT=6 experiment.pbs"; exit 1 ;;
-  *)  echo "ERROR: CONDITION must be ppo, original, fixed, ablated or meanpred (got '$CONDITION')"; exit 1 ;;
+  *)  echo "ERROR: CONDITION must be ppo, original, fixed, ablated, meanpred, aux_off, aux_fixed, all_fixed or all_fixed_mean (got '$CONDITION')"; exit 1 ;;
 esac
 
 if [ -z "$PATIENT" ]; then echo "ERROR: PATIENT not set. Use: qsub -v CONDITION=fixed,PATIENT=<id> experiment.pbs"; exit 1; fi
@@ -70,14 +83,19 @@ case "$SUFFIX" in
 esac
 JOBNUM=$(echo "$PBS_JOBID" | sed 's/[^0-9].*//')
 FOLDER="${CONDITION}_p${PATIENT}_s${SEED}${SUFFIX}"
-REPO="$HOME/G2P2C_exp"
+# The clone is the parent of the folder qsub was run from; it must be a separate experiment clone, not ~/G2P2C.
+case "$PBS_O_WORKDIR" in
+  */hpc) REPO="${PBS_O_WORKDIR%/hpc}" ;;
+  *) echo "ERROR: submit from the hpc/ folder of an experiment clone (qsub was run from '$PBS_O_WORKDIR')"; exit 1 ;;
+esac
+if [ "$REPO" = "$HOME/G2P2C" ]; then echo "ERROR: ~/G2P2C is the baseline clone; use a separate experiment clone"; exit 1; fi
 # Algorithm code these runs use: upstream 37f7b7e plus the seed-order fix (D20), the --planning_fix switch (D8/D10),
-# the --use_planning/--planning_model flags and the planning diagnostics.
-PINNED="09b8a02fa071cace4d86259454e2b1ab41023d56"
+# the --use_planning/--planning_model flags, the planning diagnostics and the --aux_mode/--aux_fix switches.
+PINNED="1e5a590c8f7b3d1bde92a9f0b91350ab418023b1"
 UPSTREAM="37f7b7e161e9c1e7b702c8eebdc5cc7eb4f81d70"
 ALGO_PATHS="agents utils environments experiments requirements.txt"
-RUNS="$HOME/runs_b2.csv"
-RUNS_HEADER="condition,agent,patient_id,seed,folder_id,job_id,head_commit,pinned_commit,use_planning,planning_model,planning_fix,node,time,event,exit_code"
+RUNS="$HOME/runs_b3.csv"
+RUNS_HEADER="condition,agent,patient_id,seed,folder_id,job_id,head_commit,pinned_commit,use_planning,planning_model,planning_fix,aux_mode,aux_fix,repo,node,time,event,exit_code"
 
 mkdir -p "$HOME/logs"
 # Create the run table with its header if it does not exist (noclobber makes this safe when 3 seeds start together).
@@ -89,7 +107,7 @@ exec >> "$HOME/logs/${FOLDER}_${JOBNUM}.log" 2>&1
 echo "===== execution of $PBS_JOBID on $(hostname) ====="
 echo "Job started: $(date)"
 echo "Job id: $PBS_JOBID   Condition: $CONDITION   Agent: $AGENT   Patient id: $PATIENT   Seed: $SEED   Folder id: $FOLDER"
-echo "Planning: --use_planning $USE_PLANNING --planning_model $PLANNING_MODEL --planning_fix $PLANNING_FIX"
+echo "Planning: --use_planning $USE_PLANNING --planning_model $PLANNING_MODEL --planning_fix $PLANNING_FIX   Aux: --aux_mode $AUX_MODE --aux_fix $AUX_FIX   Repo: $REPO"
 echo "Node: $(hostname)"
 lscpu | grep -E "Model name|^CPU\(s\)" || true
 
@@ -137,7 +155,7 @@ export MAIN_PATH="$REPO"
 export PYTHONPATH="$REPO/environments/simglucose${PYTHONPATH:+:$PYTHONPATH}"
 cd "$REPO/experiments"
 
-ARGS="--agent $AGENT --folder_id $FOLDER --patient_id $PATIENT --return_type average --action_type exponential --device cpu --seed $SEED --debug 0 --use_planning $USE_PLANNING --planning_model $PLANNING_MODEL --planning_fix $PLANNING_FIX"
+ARGS="--agent $AGENT --folder_id $FOLDER --patient_id $PATIENT --return_type average --action_type exponential --device cpu --seed $SEED --debug 0 --use_planning $USE_PLANNING --planning_model $PLANNING_MODEL --planning_fix $PLANNING_FIX --aux_mode $AUX_MODE --aux_fix $AUX_FIX"
 CMD="python run_RL_agent.py $ARGS"
 echo "Command: $CMD"
 
@@ -160,6 +178,8 @@ checks = [
     ("use_planning after set_args", args.use_planning, flag("--use_planning")),
     ("planning_model after set_args", args.planning_model, flag("--planning_model")),
     ("planning_fix after set_args", args.planning_fix, flag("--planning_fix")),
+    ("aux_mode after set_args", args.aux_mode, flag("--aux_mode")),
+    ("aux_fix after set_args", args.aux_fix, flag("--aux_fix")),
 ]
 bad = 0
 for name, got, want in checks:
@@ -175,17 +195,17 @@ if [ -n "$DRYRUN" ]; then
 fi
 
 # run table columns: see RUNS_HEADER above
-echo "$CONDITION,$AGENT,$PATIENT,$SEED,$FOLDER,$JOBNUM,$COMMIT,$PINNED,$USE_PLANNING,$PLANNING_MODEL,$PLANNING_FIX,$(hostname),$(date -Is),start," >> "$RUNS"
+echo "$CONDITION,$AGENT,$PATIENT,$SEED,$FOLDER,$JOBNUM,$COMMIT,$PINNED,$USE_PLANNING,$PLANNING_MODEL,$PLANNING_FIX,$AUX_MODE,$AUX_FIX,$REPO,$(hostname),$(date -Is),start," >> "$RUNS"
 
 set +e
 $CMD
 RC=$?
 set -e
 
-echo "$CONDITION,$AGENT,$PATIENT,$SEED,$FOLDER,$JOBNUM,$COMMIT,$PINNED,$USE_PLANNING,$PLANNING_MODEL,$PLANNING_FIX,$(hostname),$(date -Is),end,$RC" >> "$RUNS"
+echo "$CONDITION,$AGENT,$PATIENT,$SEED,$FOLDER,$JOBNUM,$COMMIT,$PINNED,$USE_PLANNING,$PLANNING_MODEL,$PLANNING_FIX,$AUX_MODE,$AUX_FIX,$REPO,$(hostname),$(date -Is),end,$RC" >> "$RUNS"
 echo "python exit code: $RC"
 echo "---- args.json planning settings (what the run recorded) ----"
-grep -E '"(agent|use_planning|planning_model|planning_fix)"' "$REPO/results/$FOLDER/args.json" || echo "(no args.json found)"
+grep -E '"(agent|use_planning|planning_model|planning_fix|aux_mode|aux_fix)"' "$REPO/results/$FOLDER/args.json" || echo "(no args.json found)"
 echo "---- experiment_summary.csv ----"
 cat "$REPO/results/$FOLDER/experiment_summary.csv" || echo "(no summary file found)"
 if [ "$AGENT" = "g2p2c" ]; then

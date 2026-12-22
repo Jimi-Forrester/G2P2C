@@ -198,16 +198,19 @@ qsub -v CONDITION=original,PATIENT=6,DRYRUN=1 experiment.pbs
 
 ### 9.3 Launch
 
-One array job (seeds 1, 2, 3) per condition and patient; 10 array jobs, 30 runs:
+Batch B2 as run: one array job per condition and patient, seeds 1 to 5, walltime 72 h. That makes 10 array jobs and 50 runs:
 
 ```bash
 cd ~/G2P2C_exp/hpc
 for C in ppo original fixed ablated meanpred; do
-  for P in 6 22; do qsub -v CONDITION=$C,PATIENT=$P experiment.pbs; done
+  for P in 6 22; do qsub -J 1-5 -l walltime=72:00:00 -v CONDITION=$C,PATIENT=$P experiment.pbs; done
 done
 ```
 
-For seeds 1 to 5, add `-J 1-5` to each `qsub` (50 runs). Seeds 1 to 3 are never dropped. `ONLY_SEEDS` separates seeds with `+`, for example `ONLY_SEEDS=4+5`, because `qsub -v` splits values at commas. `SUFFIX` works as in section 4.
+`-J 1-5` and `-l walltime=72:00:00` on the command line override the script's `#PBS -J 1-3` and `walltime=48:00:00`; the cluster dry run confirmed the `-J` override.
+- **Why 72 h:** G2P2C runs in B1 took 18.2 to 22.1 h, and one rerun (265711) passed 26.5 h. A run killed at the walltime must be rerun from scratch. On CX3, 1-core jobs of 24 to 72 h share one queue class (`small72`), so the longer request adds no queue class change.
+- **Why seeds 1 to 5:** the run is the unit of analysis (D21), and per patient 3 paired runs cannot reach $p < 0.05$ in a sign test. Seeds 1 to 3 remain the set comparable with the paper (3 seeds × 500 episodes).
+- Without the two options, the script runs seeds 1 to 3 at 48 h. Seeds 1 to 3 are never dropped. `ONLY_SEEDS` separates seeds with `+`, for example `ONLY_SEEDS=4+5`, because `qsub -v` splits values at commas. `SUFFIX` works as in section 4.
 
 ### 9.4 Outputs
 
@@ -236,4 +239,57 @@ condition,agent,patient_id,seed,folder_id,job_id,head_commit,pinned_commit,use_p
   - the four G2P2C conditions are identical until planning opens;
   - the diagnostics add no measurable time;
   - `experiment.pbs` passed a dry run for all five conditions on a laptop harness with a stub `conda`.
-- **TODO:** the cluster dry run, the choice of seeds (1-3 or 1-5), and submissions.
+- Cluster dry run passed on CX3 on 2026-12-21 at `tooling-v6`, arrays 279495 to 279506. These covered:
+  - all five conditions × patients 6 and 22;
+  - `-J 1-5`, which overrides the script's `-J 1-3`;
+  - `ONLY_SEEDS=4+5,SUFFIX=_test`.
+
+  All 40 sub-jobs exited 0, with HEAD `e370621` and algorithm code identical to `09b8a02`. Flags were parsed as intended per condition.
+- Seeds 1 to 5 and walltime 72 h chosen on 2026-12-21 (section 9.3). **Submitted** 2026-12-21 23:15:08 UTC: arrays 279533 to 279542 (50 runs); run table `~/runs_b2.csv`. **TODO:** outcome.
+
+## 10. Comparison runs, batch B3: the auxiliary phase (`hpc/experiment.pbs`, tag `tooling-v7`)
+
+Batch B3 asks where G2P2C's difference from PPO, if any, comes from: the auxiliary phase, and whether repairing it changes what planning can do. It adds four G2P2C conditions, each paired by seed with a B2 condition:
+
+| Condition | Flags | Question |
+|---|---|---|
+| `aux_off` | `--use_planning no --aux_mode off` | G2P2C with neither planning nor the auxiliary phase. Against `ablated`: what the auxiliary phase contributes. Against `ppo`: what the remaining implementation differences contribute. |
+| `aux_fixed` | `--use_planning no --aux_fix yes` | The auxiliary phase with D9 fixed, so all `n_aux_epochs` = 5 epochs run: 125 minibatch updates per call instead of 25. Against `ablated`: does the full auxiliary phase change control? |
+| `all_fixed` | `--use_planning yes --planning_model sample --planning_fix yes --aux_fix yes` | Every known defect fixed (D8, D9, D10). Against `fixed`: does a better-trained glucose model change what planning does? |
+| `all_fixed_mean` | `--use_planning yes --planning_model mean --planning_fix yes --aux_fix yes` | As `all_fixed`, with the glucose model's mean in planning. Against `meanpred`. |
+
+The glucose model is trained only in the auxiliary phase, so planning with the auxiliary phase off would never pass the planning gate; that combination is not run.
+
+Code changes on top of `tooling-v6` (both switches default to the released behaviour):
+1. **`--aux_mode` honoured for G2P2C**, `experiments/run_RL_agent.py`: the released code forces `dual`. Choices `off`, `vf_only`, `pi_only`, `dual`; default `dual`.
+2. **`--aux_fix yes|no`** (default `no`), `agents/g2p2c/g2p2c.py` (`train_aux`) and `utils/options.py`: with `yes`, `start_idx` is reset at the start of each auxiliary epoch, as in the other three training loops of the same file.
+
+`experiment.pbs` now takes the clone from the folder `qsub` is run from (`$PBS_O_WORKDIR/..`) instead of a fixed `~/G2P2C_exp`, and refuses `~/G2P2C`. B3 uses its own clone, `~/G2P2C_b3`, so B2's clone stays at `tooling-v6` while its runs finish. The run table is `~/runs_b3.csv`, with `aux_mode`, `aux_fix` and `repo` columns added. Folders are `<condition>_p<id>_s<seed>`.
+
+### 10.1 Setup, dry run and launch (login node)
+
+```bash
+git clone https://github.com/Jimi-Forrester/G2P2C.git ~/G2P2C_b3
+cd ~/G2P2C_b3
+git checkout tooling-v7
+cd hpc
+qsub -v CONDITION=aux_off,PATIENT=6,DRYRUN=1 experiment.pbs
+qsub -v CONDITION=aux_fixed,PATIENT=6,DRYRUN=1 experiment.pbs
+qsub -v CONDITION=all_fixed,PATIENT=6,DRYRUN=1 experiment.pbs
+qsub -v CONDITION=all_fixed_mean,PATIENT=6,DRYRUN=1 experiment.pbs
+for C in aux_off aux_fixed all_fixed all_fixed_mean; do
+  for P in 6 22; do qsub -J 1-5 -l walltime=72:00:00 -v CONDITION=$C,PATIENT=$P experiment.pbs; done
+done
+```
+
+As in section 9.1, do not run `hpc_setup.sh` in this clone.
+
+### 10.2 Status
+
+- Algorithm code pinned to `1e5a590c8f7b3d1bde92a9f0b91350ab418023b1` (`--aux_fix`, `--aux_mode` honoured for G2P2C), on top of `09b8a02`.
+- Laptop tests passed (`--debug 1`, patient 6, seed 1, 1 thread; log E23 and E24):
+  - with default settings the code is bit-identical to B2's code (`09b8a02`) for `ablated`, `fixed` and `ppo`, so every B2 condition can be rerun from `tooling-v7`;
+  - `aux_fixed` repeats bit-identically; `aux_off` and `aux_fixed` are identical to `ablated` until the first auxiliary update;
+  - with `--aux_fix yes` each auxiliary call makes 125 minibatch updates instead of 25;
+  - `experiment.pbs` passed a dry run for all nine conditions on a laptop harness (stub `conda`), and refused an unknown condition, a clone at `~/G2P2C` and a submission from outside `hpc/`.
+- **TODO:** tag `tooling-v7`, cluster dry run, submission.
