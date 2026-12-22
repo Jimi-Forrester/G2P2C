@@ -292,4 +292,12 @@ As in section 9.1, do not run `hpc_setup.sh` in this clone.
   - `aux_fixed` repeats bit-identically; `aux_off` and `aux_fixed` are identical to `ablated` until the first auxiliary update;
   - with `--aux_fix yes` each auxiliary call makes 125 minibatch updates instead of 25;
   - `experiment.pbs` passed a dry run for all nine conditions on a laptop harness (stub `conda`), and refused an unknown condition, a clone at `~/G2P2C` and a submission from outside `hpc/`.
-- **TODO:** tag `tooling-v7`, cluster dry run, submission.
+- Cluster dry run on 22 Dec 2026 (arrays 285252–285259, new clone `~/G2P2C_b3` at `tooling-v7`): 40 of 40 sub-jobs passed every check (log E25).
+- **Submitted** on 22 Dec 2026 at 19:07:21 UTC from `~/G2P2C_b3/hpc`, `-J 1-5 -l walltime=72:00:00`, queue `v1_small72a` (log E27). All 40 sub-jobs were running by 19:09:41 UTC.
+
+  | Condition | Patient 6 | Patient 22 |
+  |---|---|---|
+  | `aux_off` | 286052 | 286053 |
+  | `aux_fixed` | 286054 | 286055 |
+  | `all_fixed` | 286056 | 286057 |
+  | `all_fixed_mean` | 286058 | 286059 |
