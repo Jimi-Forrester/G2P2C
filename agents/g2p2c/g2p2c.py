@@ -370,6 +370,8 @@ class G2P2C:
 
         start_idx = 0
         for i in range(self.aux_iterations):
+            if getattr(self.args, 'aux_fix', 'no') == 'yes':  # Toggle auxillary epoch bug fix (yes == epochs 2-5 used)
+                start_idx = 0 # Added for fix: buffer idx pointer should reset each epoch, otherwise epochs 2:'aux_iterations' (default = 5) are not activated. 
             while start_idx < buffer_len:
                 end_idx = min(start_idx + self.aux_batch_size, buffer_len)
                 state_batch = state[start_idx:end_idx, :, :]

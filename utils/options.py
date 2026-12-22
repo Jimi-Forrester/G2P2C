@@ -97,7 +97,9 @@ class Options:
         self.parser.add_argument('--return_type', type=str, default='average', help='discount | average')
 
         # auxiliary model learning
-        self.parser.add_argument('--aux_mode', type=str, default='dual', help='off, vf_only, pi_only, dual')
+        self.parser.add_argument('--aux_mode', type=str, default='dual', choices=['off', 'vf_only', 'pi_only', 'dual'], help='off, vf_only, pi_only, dual')
+        self.parser.add_argument('--aux_fix', type=str, default='no', choices=['yes', 'no'],
+                                 help='yes: auxiliary phase runs all n_aux_epochs epochs; no: as released, epochs 2 onwards do nothing') # Added flag to allow toggle auxillary epoch bug fix
         self.parser.add_argument('--aux_lr', type=float, default=1e-4, help='')
         self.parser.add_argument('--aux_buffer_max', type=int, default=10, help='how many iterations of past data')
         self.parser.add_argument('--aux_frequency', type=int, default=3, help='')

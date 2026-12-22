@@ -85,7 +85,7 @@ def set_agent_parameters(args):
     elif args.agent == 'g2p2c':
         from agents.g2p2c.g2p2c import G2P2C
         from agents.g2p2c.parameters import set_args
-        args.aux_mode = 'dual'
+        # args.aux_mode = 'dual' -- Removed to allow ablation of the auxiliary phase as this overwrites the flag
         # args.use_planning = 'yes' -- Removed to allow ablation of planning
         args = set_args(args)
         args = setup_folders(args)
