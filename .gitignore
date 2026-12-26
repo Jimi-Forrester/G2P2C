@@ -13,3 +13,8 @@ G2P2C_CODE_MAP.md
 HANDOFF.md
 refs/
 REPRODUCIBILITY_LOG.md
+
+# Offline analysis scripts behind log entries E34-E36 (kept locally; add with git add -f if they go in the supplementary zip)
+tests/planning_choice.py
+tests/aux_instability.py
+tests/aux_controls.py

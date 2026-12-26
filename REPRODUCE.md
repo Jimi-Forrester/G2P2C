@@ -301,3 +301,24 @@ As in section 9.1, do not run `hpc_setup.sh` in this clone.
   | `aux_fixed` | 286054 | 286055 |
   | `all_fixed` | 286056 | 286057 |
   | `all_fixed_mean` | 286058 | 286059 |
+
+## 11. Comparison runs, batch B4: more patients (`hpc/experiment.pbs`, tag `tooling-v8`)
+
+Batch B4 asks whether two results hold beyond patients 6 and 22: released G2P2C against PPO, and the benefit of the released auxiliary phase. It runs four conditions, `ppo`, `aux_off`, `ablated` and `original`, on four further patients, seeds 1 to 5: 4 x 4 x 5 = 80 runs.
+
+- **Patients** were drawn at random before any B4 job was submitted (`random.Random(20261226).sample`, from the ids not yet used; log E38): adolescents **1 and 2** (adolescent#002, #003) and adults **25 and 27** (adult#006, #008).
+- **Algorithm code is unchanged** from `tooling-v7` (pinned `1e5a590c8f7b3d1bde92a9f0b91350ab418023b1`). Only `hpc/experiment.pbs` differs: the run table is `~/runs_b4.csv`. With default flags the code is bit-identical to B2's for `ppo` and `ablated` (section 10.2); `aux_off` is a B3 condition.
+- B4 uses its own clone, `~/G2P2C_b4`.
+
+```bash
+git clone https://github.com/Jimi-Forrester/G2P2C.git ~/G2P2C_b4
+cd ~/G2P2C_b4
+git checkout tooling-v8
+cd hpc
+for C in ppo aux_off ablated original; do for P in 1 25; do qsub -v CONDITION=$C,PATIENT=$P,DRYRUN=1 experiment.pbs; done; done
+for C in ppo aux_off ablated original; do
+  for P in 1 2 25 27; do qsub -J 1-5 -l walltime=72:00:00 -v CONDITION=$C,PATIENT=$P experiment.pbs; done
+done
+```
+
+As in section 9.1, do not run `hpc_setup.sh` in this clone. Status: drafted on 26 Dec 2026; not yet tagged, dry-run or submitted.
